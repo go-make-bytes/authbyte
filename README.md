@@ -486,6 +486,21 @@ Non-secret values come from environment variables; secrets are loaded from the s
 | `AUTH_JWKS_URL` | — (⇒ derived from issuer) | Internal JWKS URL override, when the public issuer is unreachable in-cluster |
 | `BASE_URL` | `http://localhost:8080` | Externally reachable root, used to build the absolute callback URI |
 
+**Behind a reverse proxy**
+
+| Env | Default | Meaning |
+|---|---|---|
+| `REVERSE_PROXY_TRUSTED_IPS` | `127.0.0.1` | The proxies whose forwarded headers count: addresses or CIDR networks separated by `;`, or `*` for every peer. A value replaces the default |
+| `REVERSE_PROXY_LIMIT` | `1` | How many proxies stand in front, for the client address |
+| `REVERSE_PROXY_TRUSTED_HEADERS` | `X-Real-IP;X-Forwarded-For` | Where a trusted proxy names the client address, the first that holds one wins |
+
+**Set `REVERSE_PROXY_TRUSTED_IPS` wherever a proxy ends TLS or changes the host.** A DPoP proof names the public
+address it was sent to. The service takes that address from `X-Forwarded-Proto` and `X-Forwarded-Host` (the first value
+of each) only when the connection comes from a listed proxy; otherwise it sees its own internal address and refuses
+every token request and every bound call. The client address, which the sign-in limit counts by and security events
+record, is likewise the connection's own unless a listed proxy forwards it. A listed proxy must set or remove all of
+these headers itself, never pass on a client's.
+
 **Upstream identity provider (the generic OIDC connector)**
 
 Exactly one upstream provider is configured per deployment, one of two ways. **Generic — any
@@ -797,6 +812,6 @@ The container build is a multi-stage image (`Dockerfile`): a static `CGO_ENABLED
 
 - **Assurance vocabulary is provisional** — the built-in `acr`/`amr` → LoA mapping resolves the QSCD-backed eParaksts methods to `high` and reads a `level:*` URN when present; production's exact `acr` values must be confirmed and pinned via `LOA_POLICY`. The identity provider currently returns an identical `amr` for eParaksts Mobile and eID Scan, distinguished only in `acr` — the resolver scans both claims so this resolves correctly today and survives the upstream moving the signal.
 - **Refresh material lives in the shared cache** — a user session (and thus refresh) is only as durable as the Valkey or Redis behind `CACHE_*`; a flush logs everyone out. The store uses ordinary single-key commands (`GET`, `SET` with `NX`/`XX`/`PX`, `GETDEL`, `DEL`) and has been proven on a single, non-clustered Valkey and Redis; `redis-cluster` and `redis-sentinel` are accepted by the configuration but unproven here.
-- **Trusted-proxy assumption** — DPoP `htu` reconstruction honours `X-Forwarded-Proto`/`X-Forwarded-Host` and the client IP comes from `X-Forwarded-For`; the edge gateway MUST strip/overwrite these on inbound client traffic. They are never trusted from arbitrary origins.
+- **Trusted-proxy assumption** — from a proxy listed in `REVERSE_PROXY_TRUSTED_IPS`, DPoP `htu` reconstruction honours `X-Forwarded-Proto`/`X-Forwarded-Host` and the client IP comes from `X-Real-IP`/`X-Forwarded-For`; that proxy MUST strip or overwrite these on inbound client traffic. From any other peer they are ignored.
 - **The eParaksts plugin card is off by default** — the card through eParaksts' own browser plugin (`legacyEid`) is permitted only where `OIDC_UPSTREAM_METHODS_ALLOWED` names it; card login on this service's own page requires the Web eID surface and the `WEBEID_ENGINE_URL` engine to be configured. Which `acr`/`amr` eParaksts answers for the plugin is read from its demo's flow name and is to be confirmed on a real card.
 - **GDPR access logging is best-effort** — when access-audit is unreachable, records buffer to the outbox (durable only when `ACCESS_AUDIT_OUTBOX_DIR` is set) and drain in the background; a login is never blocked on audit pressure, so a lost outbox on an in-memory deployment means lost access records rather than a failed login.
