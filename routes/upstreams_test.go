@@ -117,6 +117,7 @@ type standIn struct {
 	signWith *rsa.PrivateKey // the key the ID token is signed with (the published one unless set)
 	nonce    string
 	oid      string
+	tokens   *string // the token endpoint's answer, word for word; nil: the usual tokens
 }
 
 func newStandIn(t *testing.T, withKeys bool) *standIn {
@@ -130,6 +131,14 @@ func newStandIn(t *testing.T, withKeys bool) *standIn {
 	}
 	token := func(w http.ResponseWriter, _ *http.Request) {
 		s.exchanges.Add(1)
+		s.mu.Lock()
+		raw := s.tokens
+		s.mu.Unlock()
+		if raw != nil {
+			_, _ = w.Write([]byte(*raw))
+
+			return
+		}
 		resp := map[string]any{"access_token": "the-providers-access-token", "token_type": "Bearer", "expires_in": 600}
 		if s.key != nil {
 			resp["id_token"] = s.idToken(t)

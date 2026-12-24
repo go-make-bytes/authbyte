@@ -26,7 +26,7 @@ func Asset(name string) ([]byte, string, bool) {
 		"HankenGrotesk-Variable.woff2": "font/woff2",
 		"HankenGrotesk-OFL.txt":        "text/plain; charset=utf-8",
 		// The card's script, and the Web eID library it loads to reach the card
-		// (2.1.0, its licence in its own header).
+		// (2.2.0, its licence in its own header).
 		"card.js":    "text/javascript; charset=utf-8",
 		"web-eid.js": "text/javascript; charset=utf-8",
 	}

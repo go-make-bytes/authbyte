@@ -334,6 +334,6 @@ func TestThePageServesTheCardsScripts(t *testing.T) {
 		qt.Check(t, qt.Not(qt.StringContains(a.body, "http://")), qt.Commentf("%s", name))
 	}
 	lib := got(t)(tc.Get("/signin/web-eid.js"))
-	qt.Check(t, qt.StringContains(lib.body, "Copyright (c) 2020-2025 Estonian Information System Authority"))
-	qt.Check(t, qt.IsTrue(strings.Contains(lib.body, "VERSION: \"2.1.0\"") || strings.Contains(lib.body, "VERSION:\"2.1.0\"")))
+	qt.Check(t, qt.StringContains(lib.body, "Copyright (c) Estonian Information System Authority"))
+	qt.Check(t, qt.IsTrue(strings.Contains(lib.body, "VERSION: \"2.2.0\"") || strings.Contains(lib.body, "VERSION:\"2.2.0\"")))
 }

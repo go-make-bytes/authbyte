@@ -249,6 +249,11 @@ func (a *App) init(o options) error {
 		}
 		a.Log().Warn("no TOKEN_SIGNING_KEY provided — using an ephemeral signing key (development only)")
 	}
+	// A retired key is trusted for as long as a token signed with it may be: the
+	// longest token lifetime, the clock skew a verifier allows, and one reload
+	// interval, during which another instance still signs with the old key.
+	km.Retain(max(cfg.UserTokenTTL, cfg.ServiceTokenTTL, cfg.AppTokenTTL) +
+		cfg.TokenClockSkewLeeway + cfg.SigningKeyReloadInterval)
 	a.keys = km
 	a.issuer = issuer.New(km, cfg.IssuerURL, cfg.UserTokenTTL, cfg.ServiceTokenTTL)
 

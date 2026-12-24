@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	pkerrors "github.com/gmb-lib/go-platform-kit/errors"
 	"github.com/go-make-bytes/authbyte/identity"
 	"github.com/go-make-bytes/authbyte/registry"
 	"github.com/go-make-bytes/authbyte/session"
@@ -50,7 +51,11 @@ type authorizeRequest struct {
 // @route /authorize [get].
 // @route /authorize [post].
 func (r *router) authorize(ctx *azugo.Context) {
-	req, ok := r.readAuthorize(ctx, requestParams(ctx))
+	params, ok := requestParams(ctx)
+	if !ok {
+		return
+	}
+	req, ok := r.readAuthorize(ctx, params)
 	if !ok {
 		return
 	}
@@ -369,6 +374,13 @@ func (r *router) callback(ctx *azugo.Context, entry *upstream.Entry) {
 	// net/http may read a call's context after the handler has returned, when
 	// the request context is already another request's: hand it the unpooled one.
 	tokens, err := provider.Exchange(ctx.Unpooled(), code, flow.EntrustRedirectURI)
+	if errors.Is(err, upstream.ErrNoToken) {
+		ctx.Log().Warn("upstream code exchange: " + err.Error())
+		ctx.Error(pkerrors.NewProblem("err:upstream:unavailable",
+			pkerrors.WithStatus(fasthttp.StatusBadGateway)))
+
+		return
+	}
 	if err != nil {
 		ctx.Error(err)
 

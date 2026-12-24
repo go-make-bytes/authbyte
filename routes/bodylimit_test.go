@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-make-bytes/authbyte/identity"
+
 	"github.com/go-quicktest/qt"
 	"github.com/valyala/fasthttp"
 )
@@ -35,6 +37,33 @@ func TestATokenFormUnderTheBodyLimitIsRead(t *testing.T) {
 		"code":       {strings.Repeat("a", 1<<10)},
 	})
 	qt.Check(t, qt.Not(qt.Equals(status, fasthttp.StatusRequestEntityTooLarge)))
+}
+
+// Every route a browser posts a form to refuses a body over the limit with 413,
+// before the form is parsed.
+func TestASignInFormOverTheBodyLimitIsRefusedWith413(t *testing.T) {
+	app, _, _ := cardApp(t)
+	tc := app.TestClient()
+	p := showCardPage(t, tc, pageQuery("every-way", everyReturn))
+	big := strings.Repeat("a", overLimit)
+
+	authorize := map[string]any{"padding": big}
+	for k, v := range pageQuery("every-way", everyReturn) {
+		authorize[k] = v[0]
+	}
+
+	for _, post := range []struct {
+		path string
+		form map[string]any
+	}{
+		{"/authorize", authorize},
+		{p.action, map[string]any{"way": identity.LoginEIDScan, "csrf": p.token, "padding": big}},
+		{p.cardAction, map[string]any{"state": p.state, "token": big, "csrf": p.token}},
+		{"/authorize/assistant?ticket=alpha", map[string]any{"way": big, "csrf": p.token}},
+	} {
+		a := got(t)(tc.PostForm(post.path, post.form, asBrowser(tc), tc.WithHeader("Origin", selfOriginInTests)))
+		qt.Check(t, qt.Equals(a.status, fasthttp.StatusRequestEntityTooLarge), qt.Commentf("%s", post.path))
+	}
 }
 
 // The person-lines read refuses a JSON body over the limit with 413.

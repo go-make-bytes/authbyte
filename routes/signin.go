@@ -322,7 +322,10 @@ func (r *router) choose(ctx *azugo.Context) {
 		return
 	}
 
-	form := ctx.Request().PostArgs()
+	form, ok := postForm(ctx)
+	if !ok {
+		return
+	}
 	if subtle.ConstantTimeCompare(form.Peek("csrf"), []byte(choiceToken(binding))) != 1 {
 		r.Audit().LoginFailure(ctx, "sign-in choice without the page's token")
 		r.cannotStart(ctx, fasthttp.StatusForbidden, corehttp.ForbiddenError{}, "")
@@ -397,7 +400,10 @@ func (r *router) cardAnswer(ctx *azugo.Context) {
 		return
 	}
 
-	form := ctx.Request().PostArgs()
+	form, ok := postForm(ctx)
+	if !ok {
+		return
+	}
 	if subtle.ConstantTimeCompare(form.Peek("csrf"), []byte(choiceToken(binding))) != 1 {
 		r.Audit().LoginFailure(ctx, "card answer without the page's token")
 		r.cannotStart(ctx, fasthttp.StatusForbidden, corehttp.ForbiddenError{}, "")

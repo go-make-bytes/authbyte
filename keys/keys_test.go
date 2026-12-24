@@ -6,7 +6,9 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-quicktest/qt"
 )
@@ -52,4 +54,41 @@ func TestMaybeRotate(t *testing.T) {
 	qt.Assert(t, qt.IsNil(err))
 	qt.Check(t, qt.StringContains(string(doc), first))
 	qt.Check(t, qt.StringContains(string(doc), m.ActiveKID()))
+}
+
+// A retired key leaves the published set, the lookup and memory once the time it
+// is retained has passed, counted from the rotation that retired it.
+func TestARetiredKeyIsDroppedAfterItsTime(t *testing.T) {
+	m, err := New(genPEM(t))
+	qt.Assert(t, qt.IsNil(err))
+	at := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return at }
+	m.Retain(time.Hour)
+	first := m.ActiveKID()
+
+	next := genPEM(t)
+	_, err = m.MaybeRotate(next)
+	qt.Assert(t, qt.IsNil(err))
+
+	published := func() bool {
+		doc, err := m.JWKS()
+		qt.Assert(t, qt.IsNil(err))
+		_, found := m.PublicKeyByKID(first)
+		qt.Check(t, qt.Equals(strings.Contains(string(doc), first), found))
+
+		return found
+	}
+
+	at = at.Add(time.Hour)
+	qt.Check(t, qt.IsTrue(published()), qt.Commentf("to the end of its time"))
+
+	at = at.Add(time.Second)
+	qt.Check(t, qt.IsFalse(published()), qt.Commentf("past its time"))
+
+	// The reload of an unchanged key, which a polling reloader repeats, lets go
+	// of it.
+	rotated, err := m.MaybeRotate(next)
+	qt.Assert(t, qt.IsNil(err))
+	qt.Check(t, qt.IsFalse(rotated))
+	qt.Check(t, qt.HasLen(m.retired, 0))
 }

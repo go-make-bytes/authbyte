@@ -44,6 +44,11 @@ import (
 // It wraps the reason; the reason never carries a claim value.
 var ErrIDToken = errors.New("oidc: the provider's id_token did not verify")
 
+// ErrNoToken reports a token endpoint that answered success with no token: an
+// empty body, one that is not JSON, or JSON without an access_token. The fault
+// is the provider's, not the person's and not this service's.
+var ErrNoToken = errors.New("oidc: the token endpoint answered with no token")
+
 // idTokenAlgorithms is the allow-list of signature algorithms an id_token may
 // carry: asymmetric only. `none` and the HMAC family are refused — with HMAC the
 // key would be the client secret, and a token anyone holding it can mint proves
@@ -434,7 +439,11 @@ func (p *Provider) Exchange(ctx context.Context, code, redirectURI string) (Toke
 
 	var tr tokenResponse
 	if err := json.Unmarshal(body, &tr); err != nil {
-		return Tokens{}, fmt.Errorf("oidc: invalid token response: %w", err)
+		return Tokens{}, fmt.Errorf("%w: invalid token response: %w", ErrNoToken, err)
+	}
+	// An empty access token must not ride on to userinfo.
+	if tr.AccessToken == "" {
+		return Tokens{}, fmt.Errorf("%w: the response carries no access_token", ErrNoToken)
 	}
 
 	return Tokens{AccessToken: tr.AccessToken, IDToken: tr.IDToken}, nil

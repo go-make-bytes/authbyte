@@ -18,13 +18,32 @@ func queryParams(ctx *azugo.Context) authParams {
 }
 
 // requestParams reads an authorization request: the form body of a POST, the
-// query of anything else.
-func requestParams(ctx *azugo.Context) authParams {
+// query of anything else. ok is false when the refusal is written.
+func requestParams(ctx *azugo.Context) (authParams, bool) {
 	if ctx.Method() == fasthttp.MethodPost {
-		return argsParams(ctx.Request().PostArgs())
+		form, ok := postForm(ctx)
+		if !ok {
+			return nil, false
+		}
+
+		return argsParams(form), true
 	}
 
-	return queryParams(ctx)
+	return queryParams(ctx), true
+}
+
+// postForm reads the form a browser posted, through the framework's reader: a
+// body over the service's limit is refused with 413 and never parsed. The
+// request's own PostArgs would read a body of any size. ok is false when the
+// refusal is written.
+func postForm(ctx *azugo.Context) (*fasthttp.Args, bool) {
+	if _, err := ctx.Body.Bytes(); err != nil {
+		ctx.Error(err)
+
+		return nil, false
+	}
+
+	return ctx.Request().PostArgs(), true
 }
 
 // argsParams copies decoded arguments, which fasthttp reuses after the request.
