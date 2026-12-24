@@ -37,8 +37,8 @@ const (
 // with hostPrefix: over TLS (as the trusted proxy reports it), and in every
 // environment but development, so a deployment whose proxy is not trusted still
 // names them so. Only a development server reached over plain HTTP uses the plain
-// names. This is azugo's CookieDefaultSecurity rule; that option is not used
-// itself because it reads a cookie by any of its prefixed names.
+// names. It is the rule ctx.Cookie applies by default, spelled out here because
+// this service reads its cookies by their exact names itself.
 func secureCookies(ctx *azugo.Context) bool {
 	return ctx.IsTLS() || !ctx.Env().IsDevelopment()
 }
@@ -54,8 +54,8 @@ func cookieName(ctx *azugo.Context, name string) string {
 }
 
 // readCookie is the value of the cookie this service set as name, read by its
-// exact name. Never ctx.Cookie.Get: given a plain name it answers a __Host- or
-// __Secure- copy before the plain one, and either can be planted by another host.
+// exact name, never by another prefix variant or the bare name where the cookie
+// is Secure: another host can plant either.
 func readCookie(ctx *azugo.Context, name string) string {
 	return string(ctx.Request().Header.Cookie(cookieName(ctx, name)))
 }

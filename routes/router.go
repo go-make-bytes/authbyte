@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 
 	authbytecore "github.com/go-make-bytes/authbyte"
@@ -151,27 +153,71 @@ func randomToken(n int) string {
 // requestURL reconstructs the absolute URL of the current request (scheme,
 // host, path) for DPoP htu matching.
 //
-// Behind the edge gateway/WAF, TLS is terminated before the pod, so the
-// connection appears as plain HTTP on an internal host. We therefore honour the
-// gateway-set X-Forwarded-Proto / X-Forwarded-Host so the reconstructed htu
-// matches the public URL the client signed its proof for. The gateway MUST
-// strip/overwrite these headers from inbound client traffic (trusted-proxy
-// assumption); they are never accepted from arbitrary origins.
+// It starts from the connection's own scheme and the request's own host. The
+// first value of X-Forwarded-Proto and X-Forwarded-Host replaces them only when
+// the connection's peer is a proxy the service trusts
+// (REVERSE_PROXY_TRUSTED_IPS), so that behind a TLS-ending proxy the htu matches
+// the public address the client signed its proof for. A forwarded scheme other
+// than http or https is ignored, and so is a forwarded host that is not a plain
+// host or host:port. This is the rule the shared proof check applies on the
+// /identity routes. A trusted proxy must set both headers itself, replacing any
+// a client sent.
+//
+// ctx.IsTrustedProxy judges the connection's peer, not the client address the
+// real-address middleware takes from headers. ctx.IsTLS and ctx.Host are not
+// used: they pick among several forwarded values by another rule.
 func requestURL(ctx *azugo.Context) string {
 	scheme := "http"
-	if ctx.IsTLS() {
+	if ctx.Context().IsTLS() {
 		scheme = "https"
 	}
-	if p := firstForwardedValue(ctx.Header.Get("X-Forwarded-Proto")); p != "" {
-		scheme = p
-	}
 
-	host := ctx.Host()
-	if h := firstForwardedValue(ctx.Header.Get("X-Forwarded-Host")); h != "" {
-		host = h
+	host := string(ctx.Context().Host())
+
+	if ctx.IsTrustedProxy() {
+		switch p := strings.ToLower(firstForwardedValue(ctx.Header.Get("X-Forwarded-Proto"))); p {
+		case "http", "https":
+			scheme = p
+		}
+
+		if h := firstForwardedValue(ctx.Header.Get("X-Forwarded-Host")); isHostPort(h) {
+			host = h
+		}
 	}
 
 	return scheme + "://" + host + ctx.Path()
+}
+
+// isHostPort reports whether h is a host or host:port and nothing more: a
+// hostname of letters, digits, hyphens and dots, an IPv4 address, or an IPv6
+// address in square brackets, with an optional port of 1 to 65535.
+func isHostPort(h string) bool {
+	if strings.HasPrefix(h, "[") {
+		lit, rest, closed := strings.Cut(h[1:], "]")
+		// ParseIP also refuses a zone ("%eth0"); the colon refuses a bracketed
+		// IPv4 address.
+		if !closed || net.ParseIP(lit) == nil || !strings.Contains(lit, ":") {
+			return false
+		}
+
+		return rest == "" || (rest[0] == ':' && isPort(rest[1:]))
+	}
+
+	host, port, hasPort := strings.Cut(h, ":")
+	if hasPort && !isPort(port) {
+		return false
+	}
+
+	return host != "" && strings.IndexFunc(host, func(r rune) bool {
+		return (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && r != '-' && r != '.'
+	}) < 0
+}
+
+// isPort reports whether p is a port number of 1 to 65535 in plain digits.
+func isPort(p string) bool {
+	n, err := strconv.ParseUint(p, 10, 16)
+
+	return err == nil && len(p) <= 5 && n >= 1
 }
 
 // firstForwardedValue returns the first, trimmed value of a possibly

@@ -374,17 +374,16 @@ func actorRef(id, typ, assurance string) *broker.Actor {
 	return &broker.Actor{ID: id, Type: typ, Assurance: assurance}
 }
 
-// clientIP extracts the originating client IP from the gateway-set
-// X-Forwarded-For header (first hop).
+// clientIP is the client's address as the framework resolves it: the
+// connection's peer, or, when that peer is a trusted proxy, the address the
+// proxy forwards (X-Forwarded-For read from the right). It is "" when the
+// connection has no IP address. The headers are never read here, where anyone
+// could write the address into the record.
 func clientIP(ctx *azugo.Context) string {
-	v := ctx.Header.Get("X-Forwarded-For")
-	if v == "" {
+	ip := ctx.IP()
+	if ip == nil {
 		return ""
 	}
 
-	if i := strings.IndexByte(v, ','); i >= 0 {
-		v = v[:i]
-	}
-
-	return strings.TrimSpace(v)
+	return ip.String()
 }

@@ -130,7 +130,9 @@ func (r *Resolver) call(ctx *azugo.Context, subjectKey, scope, door string, in, 
 		}
 	}
 
-	res, err := r.auth.DoWithToken(ctx, r.audience, token, http.MethodPost, r.base+door,
+	// The call goes through net/http, which may read its context after the
+	// handler has returned: not the pooled request context.
+	res, err := r.auth.DoWithToken(ctx.Unpooled(), r.audience, token, http.MethodPost, r.base+door,
 		http.Header{"Accept": {"application/json"}}, body)
 	if err != nil {
 		return fmt.Errorf("rolebyte: %s: %w", door, err)

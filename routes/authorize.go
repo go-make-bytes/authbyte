@@ -366,14 +366,16 @@ func (r *router) callback(ctx *azugo.Context, entry *upstream.Entry) {
 
 	// Exchange the code with the provider and read the person's claims: the
 	// verified id_token where the provider publishes a key set, userinfo always.
-	tokens, err := provider.Exchange(ctx, code, flow.EntrustRedirectURI)
+	// net/http may read a call's context after the handler has returned, when
+	// the request context is already another request's: hand it the unpooled one.
+	tokens, err := provider.Exchange(ctx.Unpooled(), code, flow.EntrustRedirectURI)
 	if err != nil {
 		ctx.Error(err)
 
 		return
 	}
 
-	info, err := provider.Claims(ctx, tokens, flow.Nonce)
+	info, err := provider.Claims(ctx.Unpooled(), tokens, flow.Nonce)
 	if err != nil {
 		switch {
 		case errors.Is(err, upstream.ErrIdentityCode):

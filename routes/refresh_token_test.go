@@ -104,6 +104,11 @@ type edge struct {
 	basic []string
 	// cacheControl and pragma are the last answer's cache headers.
 	cacheControl, pragma string
+	// address is the scheme and host a proof names; empty means the address the
+	// request is sent to.
+	address string
+	// headers are further request headers, as name and value.
+	headers [][2]string
 }
 
 func newEdge(t *testing.T, app *azugo.TestApp) *edge {
@@ -125,7 +130,11 @@ func (e *edge) post(path string, form url.Values) (int, map[string]any) {
 		nonce := e.nonce
 		e.mu.Unlock()
 
-		proof, err := dpop.GenerateProof(e.key, fasthttp.MethodPost, "http://"+testHost+path, "", nonce)
+		address := e.address
+		if address == "" {
+			address = "http://" + testHost
+		}
+		proof, err := dpop.GenerateProof(e.key, fasthttp.MethodPost, address+path, "", nonce)
 		qt.Assert(e.t, qt.IsNil(err))
 
 		tc := e.app.TestClient()
@@ -136,6 +145,9 @@ func (e *edge) post(path string, form url.Values) (int, map[string]any) {
 		}
 		if len(e.basic) == 2 {
 			opts = append(opts, tc.WithHeader("Authorization", basicAuth(e.basic[0], e.basic[1])))
+		}
+		for _, h := range e.headers {
+			opts = append(opts, tc.WithHeader(h[0], h[1]))
 		}
 		resp, err := tc.Post(path, []byte(form.Encode()), opts...)
 		qt.Assert(e.t, qt.IsNil(err))

@@ -3,6 +3,36 @@
 Notable changes to this service, newest first, per release. This file is written for whoever
 runs the service or integrates against it.
 
+## v0.15.0
+
+**Before you deploy:** behind a proxy, set `REVERSE_PROXY_TRUSTED_IPS` to the proxy's address or network, or every
+sign-in's token request is refused: the proof names the public address and the service sees its own. That proxy must set
+or remove `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` itself, never pass on a client's.
+
+### Fixed
+
+- **`/token` and `/revoke` honour `X-Forwarded-Proto` and `X-Forwarded-Host` only from a trusted proxy.** Before, any
+  caller could choose the address its DPoP proof had to name. A forwarded scheme other than `http` or `https`, and a
+  forwarded host that is not a plain host or host:port (letters, digits, dots and hyphens), are ignored. The `Host`
+  header is still the caller's own, as in any HTTP request.
+- **The client address in security events is no longer read from a caller's `X-Forwarded-For`.** It is the connection's
+  own address, or, behind a trusted proxy, the address that proxy forwards (`X-Real-IP`, else `X-Forwarded-For` read
+  from the right; `REVERSE_PROXY_LIMIT` and `REVERSE_PROXY_TRUSTED_HEADERS` apply). Before, it was the header's first
+  value, from anyone.
+- **Calls to the identity provider and the membership register no longer keep the request's own context**, which the
+  server reuses for a later request once the answer is sent. Nothing to configure.
+
+### Changed
+
+- **go-authbyte v0.50.0** (was v0.46.0): the proof check honours `X-Forwarded-Proto` and `X-Forwarded-Host` only from a proxy the service trusts (`REVERSE_PROXY_TRUSTED_IPS`, judged on the connection's own peer). A deployment behind a TLS-ending proxy must list that proxy there, or bound calls are refused with `invalid_dpop_proof`. golang.org/x/net v0.65.0 and golang.org/x/crypto v0.62.0. Built with Go 1.27.5.
+- **Azugo v0.53.2** (was v0.50.2), with go-platform-kit v1.16.0 and go-authbyte v0.54.0. Behind a proxy, forwarded
+  values (`X-Forwarded-For`, `-Host`, `-Proto`) are taken from the nearest `REVERSE_PROXY_LIMIT` proxies only
+  (default 1): a deployment with more than one proxy in front must set it, and `0` now means none (it meant no limit).
+  A proxy listed by address in `REVERSE_PROXY_TRUSTED_IPS` stays trusted after the client's address is read.
+- **The trace span of an outgoing call is named by its method alone** (`GET`, was `HTTP GET`): a filter or dashboard
+  that names the old form needs the new one.
+- A request line that carries a fragment (`/path#part`) is refused with `400` before any handler runs.
+
 ## v0.14.0
 
 ### Changed
