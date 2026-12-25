@@ -77,7 +77,9 @@ combination below is a first-class configuration; none is a degraded form of ano
   `client_credentials` is a machine that is a **member** of that organisation. Its membership is
   checked in the register, the tenant is minted into its token, and its scopes are what the
   registry grant allows **and** the membership grants. A client that names no tenant is a
-  platform service acting as itself: the registry alone decides, as before.
+  platform service acting as itself: the registry alone decides, as before. A member whose membership
+  grants none of those scopes toward the audience is refused `403 err:membership:noRoleForAudience`,
+  recorded as an `authz.denied` security event.
 
 A client row that requires a membership in a deployment with no register is a configuration
 error: the service refuses to start rather than mint such a client's people the baseline. So is
@@ -191,6 +193,8 @@ Endpoints are registered in [`routes/router.go`](routes/router.go). The two opti
 | `GET /demo/{path}` | Static demo SPA, served same-origin so the browser can read the `DPoP-Nonce` header | **only if `DEMO_DIR` set** — development |
 
 The `/metrics` VictoriaMetrics registry and standard tracing/logging are provided by the shared platform base (`go-platform-kit`), gated by `METRICS_ENABLED`; there are no service-specific custom metrics.
+
+**What the logs hold.** The request log keeps the names of a sign-in's query parameters and writes their values (`state`, `code`, `code_challenge`, `ticket`, tokens and the rest) as `[REDACTED]`; the list is `RedactionPolicy.QueryParams` in `go-platform-kit`, and a route that takes a new one-time or identifying value in its query has it added there. The nonce challenge of `/token` and `/revoke` (`401 use_dpop_nonce`, RFC 9449) is logged at debug level; a refused proof or client is a warning.
 
 ---
 
@@ -549,7 +553,9 @@ userinfo's. The id_token's claims win over userinfo's where both carry one, and 
 authentication contexts the login satisfied, where a provider issues them — join the `amr` list, so
 `LOA_POLICY` maps a context to a level like any other token (a directory enforcing MFA under a
 context `c1`: `c1=substantial`). A missing or failing id_token refuses the login (`401`, audited
-with the reason). Without a key set — the eParaksts profile, a provider with fixed paths and none —
+with the reason). A provider that cannot serve the login — not reached, no answer, a `5xx` or `429`
+from its token or userinfo endpoint, a token or userinfo answer that cannot be read, or keys that
+cannot be fetched — ends it `502 err:upstream:unavailable`, and no failed login is recorded. Without a key set — the eParaksts profile, a provider with fixed paths and none —
 userinfo alone is read, exactly as before this path existed. Two further claims serve an
 organisation whose people sign in through its own directory: `OIDC_UPSTREAM_CLAIM_DIRECTORY_ID`
 (default `sub`; `oid` for Microsoft Entra ID, whose `sub` is pairwise per application registration)

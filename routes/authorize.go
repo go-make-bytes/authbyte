@@ -374,10 +374,8 @@ func (r *router) callback(ctx *azugo.Context, entry *upstream.Entry) {
 	// net/http may read a call's context after the handler has returned, when
 	// the request context is already another request's: hand it the unpooled one.
 	tokens, err := provider.Exchange(ctx.Unpooled(), code, flow.EntrustRedirectURI)
-	if errors.Is(err, upstream.ErrNoToken) {
-		ctx.Log().Warn("upstream code exchange: " + err.Error())
-		ctx.Error(pkerrors.NewProblem("err:upstream:unavailable",
-			pkerrors.WithStatus(fasthttp.StatusBadGateway)))
+	if errors.Is(err, upstream.ErrNoToken) || errors.Is(err, upstream.ErrUnavailable) {
+		providerFailed(ctx, "upstream code exchange", err)
 
 		return
 	}
@@ -390,6 +388,9 @@ func (r *router) callback(ctx *azugo.Context, entry *upstream.Entry) {
 	info, err := provider.Claims(ctx.Unpooled(), tokens, flow.Nonce)
 	if err != nil {
 		switch {
+		case errors.Is(err, upstream.ErrUnavailable):
+			// No failed sign-in of the person: nothing was learned about them.
+			providerFailed(ctx, "upstream claims", err)
 		case errors.Is(err, upstream.ErrIdentityCode):
 			// An identity code the platform cannot key is a refused login, not a
 			// service fault: the person exists, but storing their code under a
@@ -494,6 +495,13 @@ func (r *router) callback(ctx *azugo.Context, entry *upstream.Entry) {
 
 	// Client app redirect URI (cross-origin) — bypass same-origin sanitizing.
 	ctx.RedirectUnsafe(appendCodeState(flow.AppRedirectURI, r.issuerID(), appCode, flow.SPAState))
+}
+
+// providerFailed answers a sign-in the provider could not serve.
+func providerFailed(ctx *azugo.Context, what string, err error) {
+	ctx.Log().Warn(what + ": " + err.Error())
+	ctx.Error(pkerrors.NewProblem("err:upstream:unavailable",
+		pkerrors.WithStatus(fasthttp.StatusBadGateway)))
 }
 
 // establishSession resolves the person a sign-in proved and makes their new

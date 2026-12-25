@@ -60,7 +60,9 @@ type Words struct {
 	// browser that runs no script.
 	HintCard, Waiting, CardFailed            string
 	MissingTitle, MissingLead, MissingAction string
-	NoScript                                 string
+	// CardLate: the extension answered, its native application did not in time.
+	CardLate string
+	NoScript string
 	// The page after an AI app's sign-in, where the person chooses which of
 	// their assistants the app works as: its title and lead, the hint under the
 	// choices, and the refusal for a person with none.
@@ -99,6 +101,7 @@ var words = map[string]Words{
 		MissingTitle:   "The card software is not running",
 		MissingLead:    "Signing in with a card needs the ID-software and its browser extension on this computer. Install it, then try again — nothing here has to be redone.",
 		MissingAction:  "Get the ID software",
+		CardLate:       "The eID program did not answer in time. It may still be starting. Try again.",
 		NoScript:       "Signing in with a card needs JavaScript turned on in this browser.",
 		AssistantTitle: "Connect {app}",
 		AssistantLead:  "Choose which of your assistants {app} works as. It does only what you and that assistant may both do.",
@@ -128,6 +131,7 @@ var words = map[string]Words{
 		MissingTitle:   "ID programmatūra nedarbojas",
 		MissingLead:    "Pieslēgšanai ar karti nepieciešama ID programmatūra un tās pārlūka paplašinājums šajā datorā. Uzinstalējiet to un mēģiniet vēlreiz — neko no jauna sākt nevajag.",
 		MissingAction:  "Iegūt ID programmatūru",
+		CardLate:       "eID programma neatbildēja laikā. Iespējams, tā vēl tikai palaižas. Mēģiniet vēlreiz.",
 		NoScript:       "Pieslēgšanai ar karti šajā pārlūkā jābūt ieslēgtam JavaScript.",
 		AssistantTitle: "Pievienot {app}",
 		AssistantLead:  "Izvēlieties, kurš no jūsu asistentiem būs {app}. Tas darīs tikai to, ko drīkstat gan jūs, gan šis asistents.",

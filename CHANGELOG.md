@@ -11,12 +11,34 @@ that address (a terminating slash aside), the service no longer starts. Where th
 
 ### Fixed
 
+- **The request log no longer holds a sign-in's one-time values.** The request lines of `/authorize` and its pages
+  held the whole query: `state`, `code_challenge`, the upstream's `code`, the assistant page's `ticket`. With
+  go-platform-kit v1.17.0 the values of those and the other sign-in parameters are written as `[REDACTED]`, the names
+  stay, in the access log's line, its `url.query`, `url.full` and referrer, and in every other line. Lines already
+  written keep what they hold. Nothing to configure.
+- **The DPoP nonce challenge of `/token` and `/revoke` is logged at debug level**, not as a `request error` warning;
+  every refusal is logged as before. The answer is unchanged: `401`, `DPoP-Nonce` and `use_dpop_nonce`. The same
+  challenge on the `/identity` routes is written by go-authbyte and is still a warning.
+- **A card program that is slow to start is no longer called missing.** When the browser extension answered and its
+  program did not within 5 seconds, as on the first card sign-in after a start of the computer, the page told the person
+  to install the ID software. It now says that the program did not answer in time and to try again.
 - **A sign-in form over the body limit is refused with `413`.** `POST /authorize`, `/authorize/choice`,
   `/authorize/card` and `/authorize/assistant` read a body of any size. They now hold it to
   `SERVER_MAX_REQUEST_BODY_SIZE` (4 MiB by default), as `/token` does.
 - **A provider that answers the code exchange with no token is told as the provider's failure.** An empty body, one
   that is not JSON or one without `access_token` now ends the sign-in `502` `err:upstream:unavailable`. Before, it
   was answered `500`, `401`, or sent on to userinfo with an empty token.
+- **A provider that cannot serve a sign-in is told as the provider's failure.** One that is not reached or does not
+  answer, answers the code exchange or userinfo with a `5xx` or `429`, or answers userinfo with something that cannot
+  be read now ends the sign-in `502` `err:upstream:unavailable`; it was `500`. So does one whose signing keys cannot be
+  fetched, which was answered `401` and recorded as a failed sign-in of the person; nothing is recorded now. An ID token
+  that does not verify is refused and recorded as before.
+- **A stop no longer loses access records of requests still being served.** The audit outbox was flushed and the
+  database connections closed before the server had stopped. The server now stops first. A record whose delivery needs
+  a new service token from this same instance can still wait in the outbox, so keep `ACCESS_AUDIT_OUTBOX_DIR` set.
+- **A service account that is a member but holds no role toward the audience is told so:** `403`
+  `err:membership:noRoleForAudience`, naming the audience, and an `authz.denied` security event. It was a bare
+  `403` `err:request:forbidden` with no record.
 - **Retired signing keys are dropped.** After a rotation without a restart, the old key stayed in the JWKS and in
   memory until the process ended. It now goes once the longest token lifetime, the clock skew leeway and the reload
   interval have passed.
@@ -30,6 +52,9 @@ that address (a terminating slash aside), the service no longer starts. Where th
 
 ### Changed
 
+- **go-gdpr-audit v1.5.0.** A record of access to personal data is no longer given up while the access audit is away: it
+  is sent again after a wait that grows to 5 minutes, without a maximum. One that the access audit refuses as invalid is
+  set aside and logged once.
 - **go-authbyte v0.55.0** (was v0.54.0) and **go-platform-kit v1.16.1** (was v1.16.0): the identity API takes only a token typed as
   an access token (`at+jwt`; authbyte types its own so since v0.3.0) and refuses any other with `401`. While the
   authorization server's keys cannot be fetched, a request is answered `503`, no longer `401`. A client error with no

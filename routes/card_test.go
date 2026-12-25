@@ -130,6 +130,7 @@ func TestThePageOffersTheCard(t *testing.T) {
 	qt.Check(t, qt.StringContains(p.body, "Web eID is your ID card, read by the card software on this computer; it asks for your PIN."))
 	qt.Check(t, qt.StringContains(p.body, `<script type="module" src="/signin/card.js"></script>`))
 	qt.Check(t, qt.StringContains(p.body, `data-waiting="Waiting for the card…"`))
+	qt.Check(t, qt.StringContains(p.body, `data-late="The eID program did not answer in time. It may still be starting. Try again."`))
 	qt.Check(t, qt.Not(qt.Equals(p.nonce, "")))
 	qt.Check(t, qt.StringContains(p.cardAction, "/authorize/card?"))
 

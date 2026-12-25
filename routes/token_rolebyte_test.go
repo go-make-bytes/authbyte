@@ -193,7 +193,7 @@ func scopesApp(t *testing.T, resolver authbytecore.ScopeResolver, setup ...func(
 		if a := ctx.Query.StringOptional("allowed"); a != nil {
 			allowed = strings.Split(*a, ",")
 		}
-		scopes, err := r.serviceAccountScopes(ctx, "svc:acme-dms", tenant, allowed)
+		scopes, err := r.serviceAccountScopes(ctx, "svc:acme-dms", tenant, "svc:target", allowed)
 		if err != nil {
 			return
 		}

@@ -7,10 +7,13 @@
 const form = document.getElementById('card')
 const button = document.querySelector('button[data-card]')
 
-// The card software is missing when the extension or its native application does
-// not answer, or the library itself cannot be loaded; anything else is a sign-in
-// that did not complete.
-const missingCodes = ['ERR_WEBEID_EXTENSION_UNAVAILABLE', 'ERR_WEBEID_NATIVE_UNAVAILABLE']
+// The card software is missing when the extension does not answer, or the library
+// itself cannot be loaded. An extension that answers while its native application
+// does not, or gives up, is another case: it may still be starting, so the person is
+// told to try again, not to install. Anything else is a sign-in that did not
+// complete.
+const extensionMissing = 'ERR_WEBEID_EXTENSION_UNAVAILABLE'
+const applicationLate = ['ERR_WEBEID_NATIVE_UNAVAILABLE', 'ERR_WEBEID_NATIVE_FATAL']
 
 class LibraryUnavailable extends Error {}
 
@@ -18,11 +21,11 @@ function clearMessages() {
   for (const old of document.querySelectorAll('[data-card-message]')) old.remove()
 }
 
-function say(missing) {
+function say(what) {
   const box = document.createElement('div')
   box.setAttribute('role', 'alert')
   box.dataset.cardMessage = ''
-  if (missing) {
+  if (what === 'missing') {
     box.className = 'alert amber'
     const title = document.createElement('b')
     title.textContent = form.dataset.missingTitle
@@ -30,11 +33,21 @@ function say(missing) {
     link.href = form.dataset.missingHref
     link.textContent = form.dataset.missingAction
     box.append(title, ' ' + form.dataset.missingLead + ' ', link)
+  } else if (what === 'late') {
+    box.className = 'alert amber'
+    box.textContent = form.dataset.late
   } else {
     box.className = 'alert'
     box.textContent = form.dataset.failed
   }
   document.querySelector('form.waylist').before(box)
+}
+
+function whatFailed(err) {
+  if (err instanceof LibraryUnavailable || (err && err.code) === extensionMissing) return 'missing'
+  if (applicationLate.includes(err && err.code)) return 'late'
+
+  return 'failed'
 }
 
 async function readCard() {
@@ -63,7 +76,7 @@ if (form && button) {
     } catch (err) {
       for (const b of buttons) b.disabled = false
       button.textContent = name
-      say(err instanceof LibraryUnavailable || missingCodes.includes(err && err.code))
+      say(whatFailed(err))
     }
   })
 }
