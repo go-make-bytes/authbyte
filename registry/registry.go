@@ -7,6 +7,8 @@ package registry
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -179,11 +181,11 @@ type Document struct {
 type Registry struct {
 	clients       map[string]Client
 	signInClients map[string]SignInClient
-	// secrets maps client_id → resolved secret, for service clients and
+	// secrets maps client_id → the SHA-256 of its resolved secret, for service clients and
 	// confidential sign-in clients alike (an id is in one section only).
 	// Resolution is provided by the caller (it reads each secret_ref from Vault);
 	// the registry itself never stores secrets in the document.
-	secrets map[string]string
+	secrets map[string][sha256.Size]byte
 }
 
 // SecretResolver resolves a client's secret_ref to the actual secret value.
@@ -205,7 +207,7 @@ func Load(doc []byte, resolve SecretResolver) (*Registry, error) {
 	r := &Registry{
 		clients:       make(map[string]Client, len(d.ServiceClients)),
 		signInClients: make(map[string]SignInClient, len(d.SignInClients)),
-		secrets:       make(map[string]string),
+		secrets:       make(map[string][sha256.Size]byte),
 	}
 
 	for _, c := range d.ServiceClients {
@@ -225,7 +227,7 @@ func Load(doc []byte, resolve SecretResolver) (*Registry, error) {
 				return nil, fmt.Errorf("registry: resolve secret for %q: %w", c.ClientID, err)
 			}
 
-			r.secrets[c.ClientID] = secret
+			r.SetSecret(c.ClientID, secret)
 		}
 	}
 
@@ -251,7 +253,7 @@ func Load(doc []byte, resolve SecretResolver) (*Registry, error) {
 				return nil, fmt.Errorf("registry: resolve secret for %q: %w", sc.ClientID, err)
 			}
 
-			r.secrets[sc.ClientID] = secret
+			r.SetSecret(sc.ClientID, secret)
 		}
 	}
 
@@ -575,18 +577,27 @@ func checkAddress(raw string, httpAllowed bool) error {
 
 // SetSecret overrides a client's resolved secret (used by tests).
 func (r *Registry) SetSecret(clientID, secret string) {
-	r.secrets[clientID] = secret
+	// No secret is no entry: an empty one never matches.
+	if secret == "" {
+		delete(r.secrets, clientID)
+
+		return
+	}
+	r.secrets[clientID] = sha256.Sum256([]byte(secret))
 }
 
 // Authenticate verifies the client id + secret and returns the client.
 func (r *Registry) Authenticate(clientID, secret string) (Client, error) {
+	// Compared before the client is looked at, so that an unknown one costs the
+	// same as a known one.
+	match := r.secretMatches(clientID, secret)
+
 	c, ok := r.clients[clientID]
 	if !ok || !c.Enabled {
 		return Client{}, ErrUnknownClient
 	}
 
-	expected, ok := r.secrets[clientID]
-	if !ok || expected == "" || subtleMismatch(expected, secret) {
+	if !match {
 		return Client{}, ErrBadSecret
 	}
 
@@ -790,6 +801,9 @@ func (r *Registry) SignInClients() []SignInClient {
 // since it has none [RFC 7591 §2]. presented says whether the request carried a
 // secret at all, so an empty one is still a secret presented.
 func (r *Registry) AuthenticateSignIn(clientID, secret string, presented bool) (SignInClient, error) {
+	// As in Authenticate: the comparison comes first.
+	match := r.secretMatches(clientID, secret)
+
 	c, ok := r.SignInClient(clientID)
 	if !ok {
 		return SignInClient{}, ErrUnknownSignInClient
@@ -803,8 +817,7 @@ func (r *Registry) AuthenticateSignIn(clientID, secret string, presented bool) (
 		return c, nil
 	}
 
-	expected, ok := r.secrets[clientID]
-	if !presented || !ok || expected == "" || subtleMismatch(expected, secret) {
+	if !presented || !match {
 		return SignInClient{}, ErrBadSecret
 	}
 
@@ -856,19 +869,18 @@ func (r *Registry) ValidatePostLogoutURI(clientID, redirectURI string) error {
 	return nil
 }
 
-// subtleMismatch compares two secrets in constant time, returning true when
-// they differ.
-func subtleMismatch(a, b string) bool {
-	if len(a) != len(b) {
-		return true
-	}
+// sameDigest is the constant-time comparison of two digests; a test watches it.
+var sameDigest = subtle.ConstantTimeCompare
 
-	var diff byte
-	for i := 0; i < len(a); i++ {
-		diff |= a[i] ^ b[i]
-	}
+// secretMatches reports whether presented is the secret of clientID. Digests of
+// one length are compared, so neither secret's length changes the work; a client
+// with no secret is compared with the zero digest, which no secret has, and
+// never matches.
+func (r *Registry) secretMatches(clientID, presented string) bool {
+	expected, ok := r.secrets[clientID]
+	got := sha256.Sum256([]byte(presented))
 
-	return diff != 0
+	return sameDigest(expected[:], got[:]) == 1 && ok
 }
 
 // ParseScopeString splits a space-delimited scope string into a slice.

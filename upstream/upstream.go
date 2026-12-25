@@ -44,6 +44,18 @@ import (
 // It wraps the reason; the reason never carries a claim value.
 var ErrIDToken = errors.New("oidc: the provider's id_token did not verify")
 
+// ErrNoToken reports a token endpoint that answered success with no token: an
+// empty body, one that is not JSON, or JSON without an access_token. The fault
+// is the provider's, not the person's and not this service's.
+var ErrNoToken = errors.New("oidc: the token endpoint answered with no token")
+
+// ErrUnavailable reports a provider that could not serve the sign-in: it was not
+// reached or did not answer, it answered with a server error or said it has too
+// many requests, its userinfo answer could not be read, or the keys its id_token
+// is checked with could not be fetched. The fault is the provider's: nothing is
+// known against the person.
+var ErrUnavailable = errors.New("oidc: the provider could not serve the sign-in")
+
 // idTokenAlgorithms is the allow-list of signature algorithms an id_token may
 // carry: asymmetric only. `none` and the HMAC family are refused — with HMAC the
 // key would be the client secret, and a token anyone holding it can mint proves
@@ -429,12 +441,16 @@ func (p *Provider) Exchange(ctx context.Context, code, redirectURI string) (Toke
 		return Tokens{}, err
 	}
 	if status/100 != 2 {
-		return Tokens{}, fmt.Errorf("oidc: token exchange returned %d: %s", status, body)
+		return Tokens{}, p.answered("token exchange", status, body)
 	}
 
 	var tr tokenResponse
 	if err := json.Unmarshal(body, &tr); err != nil {
-		return Tokens{}, fmt.Errorf("oidc: invalid token response: %w", err)
+		return Tokens{}, fmt.Errorf("%w: invalid token response: %w", ErrNoToken, err)
+	}
+	// An empty access token must not ride on to userinfo.
+	if tr.AccessToken == "" {
+		return Tokens{}, fmt.Errorf("%w: the response carries no access_token", ErrNoToken)
 	}
 
 	return Tokens{AccessToken: tr.AccessToken, IDToken: tr.IDToken}, nil
@@ -546,6 +562,11 @@ func (p *Provider) verifyIDToken(ctx context.Context, raw, nonce string) (jwt.Ma
 
 		return p.keys.Key(ctx, kid)
 	}); err != nil {
+		// Without the keys the token was not checked, so nothing says it is bad.
+		if errors.Is(err, jwks.ErrKeySetUnavailable) {
+			return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		}
+
 		return nil, fmt.Errorf("%w: %w", ErrIDToken, err)
 	}
 
@@ -587,7 +608,7 @@ func (p *Provider) userInfoBody(ctx context.Context, accessToken string) ([]byte
 		return nil, err
 	}
 	if status/100 != 2 {
-		return nil, fmt.Errorf("oidc: userinfo returned %d: %s", status, body)
+		return nil, p.answered("userinfo", status, body)
 	}
 
 	// Debug aid: the full raw identity payload from the provider's userinfo.
@@ -627,7 +648,7 @@ func (p *Provider) mapUserInfo(body []byte) (identity.UserInfo, error) {
 		} `json:"sign_identities"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return info, fmt.Errorf("oidc: invalid userinfo response: %w", err)
+		return info, fmt.Errorf("%w: invalid userinfo response: %w", ErrUnavailable, err)
 	}
 
 	info.Subject = raw.Subject
@@ -867,16 +888,33 @@ func acrString(raw json.RawMessage) string {
 func (p *Provider) do(req *http.Request) ([]byte, int, error) {
 	resp, err := p.httpc.Do(req)
 	if err != nil {
-		return nil, 0, fmt.Errorf("oidc: request failed: %w", err)
+		return nil, 0, fmt.Errorf("%w: request failed: %w", ErrUnavailable, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return nil, resp.StatusCode, err
+		return nil, resp.StatusCode, fmt.Errorf("%w: reading the answer: %w", ErrUnavailable, err)
 	}
 
 	return body, resp.StatusCode, nil
+}
+
+// answered is the error of an answer outside 2xx: a server error, or a provider
+// with too many requests, is ErrUnavailable. Any other status is a refusal the
+// provider states itself. An ErrUnavailable is logged as a warning, so it names the
+// status alone: what the provider wrote beside it may hold anything, and is a
+// debug line.
+func (p *Provider) answered(what string, status int, body []byte) error {
+	if status < http.StatusInternalServerError && status != http.StatusTooManyRequests {
+		return fmt.Errorf("oidc: %s returned %d: %s", what, status, body)
+	}
+
+	if ce := p.log.Check(zap.DebugLevel, "upstream could not serve the sign-in"); ce != nil {
+		ce.Write(zap.String("call", what), zap.Int("status", status), zap.ByteString("body", body))
+	}
+
+	return fmt.Errorf("%w: %s returned %d", ErrUnavailable, what, status)
 }
 
 func (p *Provider) basicAuth() string {

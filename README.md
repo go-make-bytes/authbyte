@@ -77,7 +77,9 @@ combination below is a first-class configuration; none is a degraded form of ano
   `client_credentials` is a machine that is a **member** of that organisation. Its membership is
   checked in the register, the tenant is minted into its token, and its scopes are what the
   registry grant allows **and** the membership grants. A client that names no tenant is a
-  platform service acting as itself: the registry alone decides, as before.
+  platform service acting as itself: the registry alone decides, as before. A member whose membership
+  grants none of those scopes toward the audience is refused `403 err:membership:noRoleForAudience`,
+  recorded as an `authz.denied` security event.
 
 A client row that requires a membership in a deployment with no register is a configuration
 error: the service refuses to start rather than mint such a client's people the baseline. So is
@@ -192,6 +194,8 @@ Endpoints are registered in [`routes/router.go`](routes/router.go). The two opti
 
 The `/metrics` VictoriaMetrics registry and standard tracing/logging are provided by the shared platform base (`go-platform-kit`), gated by `METRICS_ENABLED`; there are no service-specific custom metrics.
 
+**What the logs hold.** The request log keeps the names of a sign-in's query parameters and writes their values (`state`, `code`, `code_challenge`, `ticket`, tokens and the rest) as `[REDACTED]`; the list is `RedactionPolicy.QueryParams` in `go-platform-kit`, and a route that takes a new one-time or identifying value in its query has it added there. The nonce challenge of `/token` and `/revoke` (`401 use_dpop_nonce`, RFC 9449) is logged at debug level; a refused proof or client is a warning.
+
 ---
 
 ## The sign-in page
@@ -201,7 +205,7 @@ A request to `/authorize` that names no way in (`acr_values` absent) is shown th
 - **Tied to the browser.** Every `/authorize` sets an http-only cookie, `__Host-authbyte_signin` (the plain name only on a development server over plain HTTP), holding a random value that lives ten minutes and is kept across sign-ins, so two tabs both finish. Each flow keeps its hash; the page's choice and the provider's return (code or error) are refused without it, before the provider's code is exchanged. Every sign-in has one, so a flow with none completes nowhere.
 - **The choice** is a form post with a token derived from that cookie and an `Origin` that must be this service's own (`BASE_URL`); a method the page did not offer is refused. A choice whose cookie has run out shows the page again, saying the sign-in took too long.
 - **A cancel or a provider failure** of a sign-in begun on the page brings the person back to the page with what happened, once; a sign-in whose client named the way is answered at the client, as before.
-- **The card** is read on the page where the deployment reads cards (`WEBEID_ENGINE_URL`) and the client's row lists `webEid`, in the row's order, as **Web eID**; a request naming `webEid` in `acr_values` is shown the page with the ways it names. The page is shown with a challenge tied to the browser; the page's script (`/signin/card.js`) has the Web eID library (`/signin/web-eid.js`, 2.1.0) ask the card to sign it and posts the answer to `/authorize/card`. The engine's `WEBEID_ORIGIN` names this service's own origin. Missing card software, a card that does not complete, and a browser running no script each get their message on the page.
+- **The card** is read on the page where the deployment reads cards (`WEBEID_ENGINE_URL`) and the client's row lists `webEid`, in the row's order, as **Web eID**; a request naming `webEid` in `acr_values` is shown the page with the ways it names. The page is shown with a challenge tied to the browser; the page's script (`/signin/card.js`) has the Web eID library (`/signin/web-eid.js`, 2.2.0) ask the card to sign it and posts the answer to `/authorize/card`. The engine's `WEBEID_ORIGIN` names this service's own origin. Missing card software, a card that does not complete, and a browser running no script each get their message on the page.
 - **The card through eParaksts' plugin** (`legacyEid`, where the deployment names it) is a provider method like the others: its button, **eParaksts eID**, sends the person to eParaksts' page, where eParaksts' own plugin reads the card. Nothing of it runs on this page.
 - **Headers:** `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; form-action 'self' <the provider's authorization origin>; frame-ancestors 'none'; base-uri 'none'`, `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin` (a window that opened the page cannot reach it, so it cannot post a forged answer to the card's library), `Cache-Control: no-store`, `Referrer-Policy: same-origin` (the page's address goes to no other host; `no-referrer` would make browsers send `Origin: null` on the page's own form, which the choice refuses), `X-Content-Type-Options: nosniff`. The page runs no script but this service's own files (the card's) and loads nothing from another host.
 - **Language:** the person's own pick (kept a year in `__Host-authbyte_lang`), then the client's `ui_locales`, then `Accept-Language`, then English; the provider is asked in the same language.
@@ -464,7 +468,7 @@ A cache span in a trace is named by its operation and instance (`GET sessions`) 
 
 A single **ES256** token-signing key, managed in `keys/`. In production it is loaded as a PEM from the secret store (`TOKEN_SIGNING_KEY`); with no key configured the service **refuses to start** unless `ALLOW_EPHEMERAL_SIGNING_KEY=true` (development only — an ephemeral key cannot validate tokens across restarts or pods and is a silent security downgrade). The key id (`kid`) is the JWK thumbprint of the public key.
 
-Rotation is **overlapping**: `Rotate` installs a new active key and retains the previous one in the JWKS until tokens signed under it expire, so verifiers (including this service verifying a token-exchange subject token) never see a gap. When `SIGNING_KEY_RELOAD_INTERVAL > 0`, a background reloader polls the key secret and rotates on change with no redeploy; an unchanged reload is a no-op. Public keys are published at `/.well-known/jwks.json` (active + retired-within-window).
+Rotation is **overlapping**: `Rotate` installs a new active key and retains the previous one in the JWKS until tokens signed under it expire, so verifiers (including this service verifying a token-exchange subject token) never see a gap. A retired key is dropped from the JWKS and from memory after the longest of `USER_TOKEN_TTL`, `SERVICE_TOKEN_TTL` and `APP_TOKEN_TTL`, plus `TOKEN_CLOCK_SKEW_LEEWAY` and `SIGNING_KEY_RELOAD_INTERVAL` (another instance signs with the old key until its own next reload). When `SIGNING_KEY_RELOAD_INTERVAL > 0`, a background reloader polls the key secret and rotates on change with no redeploy; an unchanged reload is a no-op. Public keys are published at `/.well-known/jwks.json` (active + retired-within-window).
 
 ```bash
 # token-signing key — EC P-256 private key, PEM.
@@ -506,7 +510,10 @@ these headers itself, never pass on a client's.
 Exactly one upstream provider is configured per deployment, one of two ways. **Generic — any
 standard OIDC provider** (Keycloak, Microsoft Entra ID, Google, an enterprise IdP): set
 `OIDC_UPSTREAM_AUTHORITY_URL` and the endpoints are resolved from its discovery document
-(`/.well-known/openid-configuration`); startup fails closed if they cannot be. **eParaksts**: set
+(`/.well-known/openid-configuration`); startup fails closed if they cannot be, and when the
+document names an issuer other than that address (a terminating slash aside; OpenID Connect
+Discovery 1.0 §4.3). A provider whose issuer differs by design (reached at an internal address, or
+Microsoft Entra ID's v1.0 endpoints) needs `OIDC_UPSTREAM_ISSUER` set to the `iss` it signs. **eParaksts**: set
 the `EPARAKSTS_*` variables instead — a named profile of the same connector carrying that
 provider's fixed endpoint paths, bespoke logout endpoint, scope and method vocabularies.
 **Setting both refuses to start** — one upstream per deployment, never a silent pick; a deployment
@@ -546,7 +553,9 @@ userinfo's. The id_token's claims win over userinfo's where both carry one, and 
 authentication contexts the login satisfied, where a provider issues them — join the `amr` list, so
 `LOA_POLICY` maps a context to a level like any other token (a directory enforcing MFA under a
 context `c1`: `c1=substantial`). A missing or failing id_token refuses the login (`401`, audited
-with the reason). Without a key set — the eParaksts profile, a provider with fixed paths and none —
+with the reason). A provider that cannot serve the login — not reached, no answer, a `5xx` or `429`
+from its token or userinfo endpoint, a token or userinfo answer that cannot be read, or keys that
+cannot be fetched — ends it `502 err:upstream:unavailable`, and no failed login is recorded. Without a key set — the eParaksts profile, a provider with fixed paths and none —
 userinfo alone is read, exactly as before this path existed. Two further claims serve an
 organisation whose people sign in through its own directory: `OIDC_UPSTREAM_CLAIM_DIRECTORY_ID`
 (default `sub`; `oid` for Microsoft Entra ID, whose `sub` is pairwise per application registration)
@@ -584,7 +593,7 @@ can be stated alongside the country.
 | `OIDC_UPSTREAM_AUTHORIZE_URL` / `_TOKEN_URL` / `_USERINFO_URL` / `_END_SESSION_URL` | — (⇒ discovery) | Absolute endpoint overrides for a provider with fixed or non-standard paths; setting the first three skips discovery |
 | `OIDC_UPSTREAM_TRUST_IDENTITY_CODES` | `false` | The provider is trusted to name a person by the identity code it sends: set only for a provider that verified the people it signs in. Off, the code claim is not read |
 | `OIDC_UPSTREAM_CLAIM_SERIAL` | `serial_number` | Userinfo claim carrying the person's identity code, read only from a trusted provider; setting it without `OIDC_UPSTREAM_TRUST_IDENTITY_CODES=true` refuses the start. Leave the claim absent at a provider that has none (a directory), never invent one |
-| `OIDC_UPSTREAM_ISSUER` | — (⇒ discovery `issuer`) | The `iss` an id_token must carry; set together with `_JWKS_URL` for a provider configured by explicit endpoints |
+| `OIDC_UPSTREAM_ISSUER` | — (⇒ discovery `issuer`) | The `iss` an id_token must carry; set together with `_JWKS_URL` for a provider configured by explicit endpoints, and for a discovered provider whose issuer is not its authority |
 | `OIDC_UPSTREAM_JWKS_URL` | — (⇒ discovery `jwks_uri`) | The provider's signing keys. Known ⇒ every login's id_token is verified and required; unknown ⇒ userinfo only |
 | `OIDC_UPSTREAM_CLAIM_DIRECTORY_ID` | `sub` | Claim carrying the person's durable identifier at the provider — the handle their credential is stored under (`oid` for Entra) |
 | `OIDC_UPSTREAM_CLAIM_EMAIL` | `email` | Claim carrying the person's email address (read from the id_token first where it is verified, then userinfo; trimmed). Kept only when it is address-shaped and the person holds no national identity code; an address carrying a control character, a line or paragraph separator or an invisible formatting character is dropped. A login is never refused over it |

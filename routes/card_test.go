@@ -130,6 +130,7 @@ func TestThePageOffersTheCard(t *testing.T) {
 	qt.Check(t, qt.StringContains(p.body, "Web eID is your ID card, read by the card software on this computer; it asks for your PIN."))
 	qt.Check(t, qt.StringContains(p.body, `<script type="module" src="/signin/card.js"></script>`))
 	qt.Check(t, qt.StringContains(p.body, `data-waiting="Waiting for the card…"`))
+	qt.Check(t, qt.StringContains(p.body, `data-late="The eID program did not answer in time. It may still be starting. Try again."`))
 	qt.Check(t, qt.Not(qt.Equals(p.nonce, "")))
 	qt.Check(t, qt.StringContains(p.cardAction, "/authorize/card?"))
 
@@ -334,6 +335,6 @@ func TestThePageServesTheCardsScripts(t *testing.T) {
 		qt.Check(t, qt.Not(qt.StringContains(a.body, "http://")), qt.Commentf("%s", name))
 	}
 	lib := got(t)(tc.Get("/signin/web-eid.js"))
-	qt.Check(t, qt.StringContains(lib.body, "Copyright (c) 2020-2025 Estonian Information System Authority"))
-	qt.Check(t, qt.IsTrue(strings.Contains(lib.body, "VERSION: \"2.1.0\"") || strings.Contains(lib.body, "VERSION:\"2.1.0\"")))
+	qt.Check(t, qt.StringContains(lib.body, "Copyright (c) Estonian Information System Authority"))
+	qt.Check(t, qt.IsTrue(strings.Contains(lib.body, "VERSION: \"2.2.0\"") || strings.Contains(lib.body, "VERSION:\"2.2.0\"")))
 }

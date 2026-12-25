@@ -12,7 +12,9 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync"
+	"time"
 
 	"github.com/gmb-lib/go-authbyte/dpop"
 
@@ -24,15 +26,22 @@ import (
 type Manager struct {
 	method    jwt.SigningMethod
 	ephemeral bool
+	// now is the clock a retired key is aged by; a test sets it.
+	now func() time.Time
 
 	mu      sync.RWMutex
 	active  *signingKey   // current signing key
-	retired []*signingKey // previous keys, still trusted in JWKS until expiry
+	retired []*signingKey // previous keys, trusted until retain has passed
+	// retain is how long a retired key stays trusted; 0 keeps it for the life
+	// of the process.
+	retain time.Duration
 }
 
 type signingKey struct {
 	kid string
 	key *ecdsa.PrivateKey
+	// retiredAt is when another key took over signing; zero while active.
+	retiredAt time.Time
 }
 
 // New creates a key manager from a PEM-encoded EC private key. If pemKey is
@@ -62,8 +71,18 @@ func New(pemKey string) (*Manager, error) {
 	return &Manager{
 		method:    jwt.SigningMethodES256,
 		ephemeral: ephemeral,
+		now:       time.Now,
 		active:    &signingKey{kid: kid, key: key},
 	}, nil
+}
+
+// Retain sets how long a retired key stays published and held after another takes
+// over signing: no less than the longest life of a token signed with it.
+func (m *Manager) Retain(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.retain = d
 }
 
 // Generated reports whether the active key was generated ephemerally (no PEM
@@ -100,7 +119,7 @@ func (m *Manager) SignTyped(claims jwt.Claims, typ string) (string, error) {
 }
 
 // JWKS renders the public JWKS document (active key plus any retired keys still
-// within their expiry window).
+// within the time they are retained).
 func (m *Manager) JWKS() ([]byte, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -108,10 +127,18 @@ func (m *Manager) JWKS() ([]byte, error) {
 	keys := make([]jose.JSONWebKey, 0, 1+len(m.retired))
 	keys = append(keys, m.publicJWK(m.active))
 	for _, k := range m.retired {
-		keys = append(keys, m.publicJWK(k))
+		if !m.expired(k) {
+			keys = append(keys, m.publicJWK(k))
+		}
 	}
 
 	return json.Marshal(jose.JSONWebKeySet{Keys: keys})
+}
+
+// expired reports whether a retired key is past the time it is retained. The
+// caller holds the lock.
+func (m *Manager) expired(k *signingKey) bool {
+	return m.retain > 0 && m.now().Sub(k.retiredAt) > m.retain
 }
 
 func (m *Manager) publicJWK(k *signingKey) jose.JSONWebKey {
@@ -135,8 +162,14 @@ func (m *Manager) Rotate(pemKey string) error {
 // the current one (by JWK thumbprint / kid), retaining the previous key in the
 // JWKS for overlapping rotation. It reports whether a rotation occurred, so a
 // reloader can poll the key secret and rotate without redeploy while ignoring
-// unchanged reloads.
+// unchanged reloads. Every call also lets go of the retired keys whose time has
+// passed.
 func (m *Manager) MaybeRotate(pemKey string) (bool, error) {
+	m.mu.Lock()
+	// DeleteFunc clears the slots it frees, so nothing keeps a dropped key.
+	m.retired = slices.DeleteFunc(m.retired, m.expired)
+	m.mu.Unlock()
+
 	if pemKey == "" {
 		return false, nil
 	}
@@ -159,6 +192,7 @@ func (m *Manager) MaybeRotate(pemKey string) (bool, error) {
 	}
 
 	if m.active != nil {
+		m.active.retiredAt = m.now()
 		m.retired = append(m.retired, m.active)
 	}
 	m.active = &signingKey{kid: kid, key: key}
@@ -176,7 +210,7 @@ func (m *Manager) PublicKey() crypto.PublicKey {
 }
 
 // PublicKeyByKID returns the public key for a given key id, matching the active
-// key or any retired key still inside its expiry window. It lets the service
+// key or any retired key still within the time it is retained. It lets the service
 // verify a token it issued (e.g. a token-exchange subject token), including one
 // signed just before a key rotation. The second return is false for an unknown
 // kid.
@@ -188,7 +222,7 @@ func (m *Manager) PublicKeyByKID(kid string) (crypto.PublicKey, bool) {
 		return m.active.key.Public(), true
 	}
 	for _, k := range m.retired {
-		if k.kid == kid {
+		if k.kid == kid && !m.expired(k) {
 			return k.key.Public(), true
 		}
 	}

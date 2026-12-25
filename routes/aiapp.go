@@ -190,7 +190,10 @@ func (r *router) chooseAssistant(ctx *azugo.Context) {
 	}
 
 	binding := browserBinding(ctx)
-	form := ctx.Request().PostArgs()
+	form, ok := postForm(ctx)
+	if !ok {
+		return
+	}
 	if binding == "" || subtle.ConstantTimeCompare(form.Peek("csrf"), []byte(choiceToken(binding))) != 1 {
 		r.Audit().LoginFailure(ctx, "assistant choice without the page's token")
 		r.cannotStart(ctx, fasthttp.StatusForbidden, corehttp.ForbiddenError{}, "")

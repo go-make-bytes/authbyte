@@ -661,7 +661,7 @@ func (r *router) grantClientCredentials(ctx *azugo.Context, thumbprint string) {
 	}
 
 	if tenant != "" {
-		scopes, err = r.serviceAccountScopes(ctx, clientID, tenant, scopes)
+		scopes, err = r.serviceAccountScopes(ctx, clientID, tenant, audience, scopes)
 		if err != nil {
 			return
 		}
@@ -690,10 +690,10 @@ func (r *router) grantClientCredentials(ctx *azugo.Context, thumbprint string) {
 }
 
 // serviceAccountScopes checks that the client is a member of the named
-// organisation and narrows the registry-allowed scopes to what that membership
-// grants. On a refusal the error is already written to ctx and a non-nil error
+// organisation and narrows the registry-allowed scopes toward audience to what
+// that membership grants. On a refusal the error is already written to ctx and a non-nil error
 // is returned so the caller stops; the returned scopes are never empty.
-func (r *router) serviceAccountScopes(ctx *azugo.Context, clientID, tenant string, allowed []string) ([]string, error) {
+func (r *router) serviceAccountScopes(ctx *azugo.Context, clientID, tenant, audience string, allowed []string) ([]string, error) {
 	resolver := r.ScopeResolver()
 	if resolver == nil {
 		// No register, no members: a tenant-named token cannot exist here.
@@ -735,7 +735,10 @@ func (r *router) serviceAccountScopes(ctx *azugo.Context, clientID, tenant strin
 	scopes := intersectScopes(allowed, granted)
 	if len(scopes) == 0 {
 		// A member, but with no role toward this audience: nothing to mint.
-		err := corehttp.ForbiddenError{}
+		r.Audit().NoRoleForAudience(ctx, clientID, chosen.TenantID, audience)
+		err := pkerrors.NewProblem("err:membership:noRoleForAudience",
+			pkerrors.WithStatus(fasthttp.StatusForbidden),
+			pkerrors.WithPublicDetail("this account holds no role toward "+audience+" in that organisation"))
 		ctx.Error(err)
 
 		return nil, err

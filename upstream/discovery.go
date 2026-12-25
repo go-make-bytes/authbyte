@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 )
 
 // discoveryDocument is the subset of the OIDC discovery document
@@ -69,7 +70,16 @@ func discover(ctx context.Context, httpc *http.Client, cfg *Config) error {
 	if cfg.EndSessionURL == "" {
 		cfg.EndSessionURL = doc.EndSessionEndpoint
 	}
+	// The document's issuer must be the authority it was fetched from [OpenID
+	// Connect Discovery 1.0 §4.3]: people are kept under it and ID tokens are
+	// checked against it, so a provider naming another's would sign in as the
+	// other's people. A terminating slash is not part of either [§4.1]. An issuer
+	// set explicitly is the deployment's own word, and the document's is unused.
 	if cfg.Issuer == "" {
+		if doc.Issuer != "" && strings.TrimSuffix(doc.Issuer, "/") != strings.TrimSuffix(cfg.AuthorityURL, "/") {
+			return fmt.Errorf("oidc: discovery document at %s names the issuer %q, not the authority %q; "+
+				"where the two differ by design, set the issuer explicitly", wellKnown, doc.Issuer, cfg.AuthorityURL)
+		}
 		cfg.Issuer = doc.Issuer
 	}
 	if cfg.JWKSURL == "" {

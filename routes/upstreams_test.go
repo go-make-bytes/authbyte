@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -117,6 +118,35 @@ type standIn struct {
 	signWith *rsa.PrivateKey // the key the ID token is signed with (the published one unless set)
 	nonce    string
 	oid      string
+	tokens   *string // the token endpoint's answer, word for word; nil: the usual tokens
+
+	// The faults: a status in place of 200 (0: none) at the token and userinfo
+	// endpoints and at the key set, and an endpoint path that answers nothing
+	// until the caller gives up.
+	tokenStatus, userinfoStatus, keysStatus int
+	silent                                  string
+}
+
+// down answers the fault set for one endpoint, and reports whether it did. A
+// status fault answers the body of a refused grant, whatever the status.
+func (s *standIn) down(w http.ResponseWriter, r *http.Request, status *int) bool {
+	s.mu.Lock()
+	code, silent := *status, s.silent
+	s.mu.Unlock()
+	if silent == r.URL.Path {
+		// The request's context ends only when the server has read its body.
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+
+		return true
+	}
+	if code == 0 {
+		return false
+	}
+	w.WriteHeader(code)
+	_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+
+	return true
 }
 
 func newStandIn(t *testing.T, withKeys bool) *standIn {
@@ -128,8 +158,19 @@ func newStandIn(t *testing.T, withKeys bool) *standIn {
 		qt.Assert(t, qt.IsNil(err))
 		s.key, s.signWith = key, key
 	}
-	token := func(w http.ResponseWriter, _ *http.Request) {
+	token := func(w http.ResponseWriter, r *http.Request) {
 		s.exchanges.Add(1)
+		if s.down(w, r, &s.tokenStatus) {
+			return
+		}
+		s.mu.Lock()
+		raw := s.tokens
+		s.mu.Unlock()
+		if raw != nil {
+			_, _ = w.Write([]byte(*raw))
+
+			return
+		}
 		resp := map[string]any{"access_token": "the-providers-access-token", "token_type": "Bearer", "expires_in": 600}
 		if s.key != nil {
 			resp["id_token"] = s.idToken(t)
@@ -137,7 +178,10 @@ func newStandIn(t *testing.T, withKeys bool) *standIn {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
 	}
-	userinfo := func(w http.ResponseWriter, _ *http.Request) {
+	userinfo := func(w http.ResponseWriter, r *http.Request) {
+		if s.down(w, r, &s.userinfoStatus) {
+			return
+		}
 		s.mu.Lock()
 		body := s.userinfo
 		s.mu.Unlock()
@@ -154,7 +198,10 @@ func newStandIn(t *testing.T, withKeys bool) *standIn {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"certificate":"MIIB"}`))
 	})
-	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/jwks", func(w http.ResponseWriter, r *http.Request) {
+		if s.down(w, r, &s.keysStatus) {
+			return
+		}
 		set := jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &s.key.PublicKey, KeyID: "k1", Algorithm: "RS256", Use: "sig"}}}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(set)

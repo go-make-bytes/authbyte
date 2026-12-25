@@ -209,6 +209,20 @@ func (r *Recorder) DelegationRefused(ctx *azugo.Context, clientID, subject, reas
 		})
 }
 
+// NoRoleForAudience records that a service account asked for a token in an
+// organisation it is a member of, and was refused because its membership grants
+// nothing toward the audience.
+func (r *Recorder) NoRoleForAudience(ctx *azugo.Context, clientID, tenant, audience string) {
+	r.emit(ctx, secevents.EventAuthZDenied, secevents.SeverityWarning, broker.OutcomeFailure,
+		actorRef(clientID, "service", ""),
+		map[string]any{
+			secevents.AttrKind:   "service-account",
+			secevents.AttrReason: "the membership grants no scope toward the audience",
+			"audience":           audience,
+			"tenant":             tenant,
+		})
+}
+
 // SignInAnsweredForAnother records that the membership register, asked about
 // the subject being signed in, answered about someone else. Nothing was minted;
 // the issue failed closed. A healthy deployment never produces it, so it is an

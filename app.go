@@ -249,6 +249,11 @@ func (a *App) init(o options) error {
 		}
 		a.Log().Warn("no TOKEN_SIGNING_KEY provided — using an ephemeral signing key (development only)")
 	}
+	// A retired key is trusted for as long as a token signed with it may be: the
+	// longest token lifetime, the clock skew a verifier allows, and one reload
+	// interval, during which another instance still signs with the old key.
+	km.Retain(max(cfg.UserTokenTTL, cfg.ServiceTokenTTL, cfg.AppTokenTTL) +
+		cfg.TokenClockSkewLeeway + cfg.SigningKeyReloadInterval)
 	a.keys = km
 	a.issuer = issuer.New(km, cfg.IssuerURL, cfg.UserTokenTTL, cfg.ServiceTokenTTL)
 
@@ -479,12 +484,17 @@ func (a *App) startSigningKeyRotation() {
 	}()
 }
 
-// Stop flushes the GDPR audit outbox, releases backing-store resources, then
-// stops the server.
+// Stop stops the server, then flushes the GDPR audit outbox and releases the
+// backing stores: the requests still being served write access records and read
+// the store until the server has seen the last of them out.
 func (a *App) Stop() {
+	// Waits for the requests in flight; the application closes its cache when it
+	// stops.
+	a.App.Stop()
+
 	if a.gdprAudit != nil {
-		// Fresh context: the app's background context may already be cancelled
-		// during shutdown. Close stops the drainer and flushes the outbox.
+		// Fresh context: the app's background context is cancelled by now. Close
+		// stops the drainer and flushes the outbox.
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if err := a.gdprAudit.Close(ctx); err != nil {
 			a.Log().Warn("gdpr-audit: flush on shutdown incomplete", zap.Error(err))
@@ -494,9 +504,6 @@ func (a *App) Stop() {
 	if a.store != nil {
 		a.store.Close()
 	}
-
-	// The application closes its cache when it stops.
-	a.App.Stop()
 }
 
 // Config returns the application configuration.

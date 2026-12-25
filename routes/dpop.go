@@ -68,10 +68,14 @@ func (r *router) verifyEndpointDPoP(ctx *azugo.Context, accessToken string) (thu
 }
 
 // challengeNonce issues a fresh server nonce and returns 401 use_dpop_nonce.
+//
+// The headers are on the response before the error is rendered: the renderer
+// reads them there to log this as a step of the protocol, not as a refusal.
+// SetAlways keeps them when the response is reset for the error.
 func (r *router) challengeNonce(ctx *azugo.Context) {
+	ctx.Header.SetAlways(headerDPoPNonce, r.Nonce().Issue())
+	ctx.Header.SetAlways(headerWWWAuth, `DPoP error="use_dpop_nonce"`)
 	ctx.Error(corehttp.UnauthorizedError{})
-	ctx.Header.Set(headerDPoPNonce, r.Nonce().Issue())
-	ctx.Header.Set(headerWWWAuth, `DPoP error="use_dpop_nonce"`)
 }
 
 // dpopError returns 401 invalid_dpop_proof.
