@@ -8,7 +8,7 @@ require (
 	azugo.io/opentelemetry v0.53.1
 	github.com/gmb-lib/go-authbyte v0.55.0
 	github.com/gmb-lib/go-gdpr-audit v1.5.0
-	github.com/gmb-lib/go-platform-kit v1.17.0
+	github.com/gmb-lib/go-platform-kit v1.18.0
 	github.com/gmb-lib/go-sec-events v1.5.0
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-quicktest/qt v1.102.0

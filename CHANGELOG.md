@@ -52,6 +52,7 @@ that address (a terminating slash aside), the service no longer starts. Where th
 
 ### Changed
 
+- **go-platform-kit v1.18.0.** A request's trace no longer carries the caller's address; the request log keeps it (`source.ip`).
 - **go-gdpr-audit v1.5.0.** A record of access to personal data is no longer given up while the access audit is away: it
   is sent again after a wait that grows to 5 minutes, without a maximum. One that the access audit refuses as invalid is
   set aside and logged once.
