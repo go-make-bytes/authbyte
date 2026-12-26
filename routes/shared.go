@@ -54,9 +54,17 @@ func sharedSecretHash(secret string) string {
 // cookie that names none, or names one with another secret, is cleared; a store
 // that cannot answer leaves it, and the request goes on as without one.
 func (r *router) browserShared(ctx *azugo.Context) (string, *session.Shared) {
+	id, sh, _ := r.readShared(ctx)
+
+	return id, sh
+}
+
+// readShared is browserShared for a caller that must tell the two apart: the
+// error is the store's, when it could not say whether there is one.
+func (r *router) readShared(ctx *azugo.Context) (string, *session.Shared, error) {
 	v := readCookie(ctx, sharedCookie)
 	if v == "" {
-		return "", nil
+		return "", nil, nil
 	}
 
 	id, secret, ok := strings.Cut(v, ".")
@@ -64,34 +72,36 @@ func (r *router) browserShared(ctx *azugo.Context) (string, *session.Shared) {
 		len(secret) != base64.RawURLEncoding.EncodedLen(sharedSecretBytes) {
 		clearCookie(ctx, sharedCookie)
 
-		return "", nil
+		return "", nil, nil
 	}
 
 	sh, err := r.Session().LoadShared(ctx, id)
 	if err != nil {
 		if errors.Is(err, session.ErrNotFound) {
 			clearCookie(ctx, sharedCookie)
-		} else {
-			ctx.Log().Warn("the shared session could not be read", zap.Error(err))
-		}
 
-		return "", nil
+			return "", nil, nil
+		}
+		ctx.Log().Warn("the shared session could not be read", zap.Error(err))
+
+		return "", nil, err
 	}
 	if subtle.ConstantTimeCompare([]byte(sharedSecretHash(secret)), []byte(sh.SecretHash)) != 1 || sh.Expired(clock()) {
 		clearCookie(ctx, sharedCookie)
 
-		return "", nil
+		return "", nil, nil
 	}
 
-	return id, sh
+	return id, sh, nil
 }
 
-// sharedWay is the way of sh that may answer req with no page, or nil and why
+// sharedWay is the way of sh that may answer req with no sign-in, or nil and why
 // not. The reason is "" when the request never asked to be answered so: the
-// client is not single sign-on, or it asked for a sign-in now.
+// client is neither single sign-on nor an AI app, or it asked for a sign-in now.
 func (r *router) sharedWay(ctx *azugo.Context, req *authorizeRequest, sh *session.Shared, now time.Time) (*session.Way, string) {
 	ask := req.signAsk
-	if !req.client.SingleSignOn || ask.login || ask.selectAccount || (ask.maxAge != nil && *ask.maxAge == 0) {
+	// An AI app is answered with the assistant page, where the person chooses.
+	if (!req.client.SingleSignOn && req.client.Kind != registry.KindAIApp) || ask.login || ask.selectAccount || (ask.maxAge != nil && *ask.maxAge == 0) {
 		return nil, ""
 	}
 
@@ -143,9 +153,9 @@ func (r *router) sharedWay(ctx *azugo.Context, req *authorizeRequest, sh *sessio
 	return way, ""
 }
 
-// answerFromShared signs req's person in from the browser's shared session, with
-// no page, when it fits the request. answered is false when the request goes on
-// as without one.
+// answerFromShared signs req's person in from the browser's shared session, when
+// it fits the request: an app with no page, an AI app with the assistant page.
+// answered is false when the request goes on as without one.
 func (r *router) answerFromShared(ctx *azugo.Context, req *authorizeRequest) (answered bool) {
 	id, sh := r.browserShared(ctx)
 	if sh == nil {
@@ -178,8 +188,20 @@ func (r *router) answerFromShared(ctx *azugo.Context, req *authorizeRequest) (an
 	}
 	stampSignIn(sess, way.AuthTime, way.AMR)
 
+	// An AI app's connection is recorded under no shared session.
+	ai := req.client.Kind == registry.KindAIApp
+	if ai {
+		sess.Shared = ""
+	}
+
+	// Measured now, not before the register was asked, so the session ends no
+	// later than the way.
+	left := way.Ends.Sub(clock())
+	if left <= 0 {
+		return false
+	}
 	sid := randomToken(24)
-	if err := r.Session().CreateSession(ctx, sid, sess, way.Ends.Sub(now)); err != nil {
+	if err := r.Session().CreateSession(ctx, sid, sess, left); err != nil {
 		ctx.Error(err)
 
 		return true
@@ -193,6 +215,16 @@ func (r *router) answerFromShared(ctx *azugo.Context, req *authorizeRequest) (an
 		r.endAppSession(ctx, sid)
 
 		return false
+	}
+
+	if ai {
+		binding := bindBrowser(ctx)
+		flow := newFlow(req, req.named, binding, false)
+		flow.SharedID = id
+		r.Audit().SharedSessionReused(ctx, sh.Subject, req.clientID, way.Method)
+		r.askAssistant(ctx, flow, sid, sess, binding)
+
+		return true
 	}
 
 	appCode := randomToken(24)
@@ -223,9 +255,10 @@ func (r *router) answerFromShared(ctx *azugo.Context, req *authorizeRequest) (an
 }
 
 // joinShared makes a completed sign-in the browser's shared session: the same
-// person's gains the way and a new secret; anyone else's is ended with the app
-// sessions signed in under it, and a new one is made. It answers the shared
-// session's id and end, for the sign-in's own app session, and sets the cookie.
+// person's gains the way and a new secret, its end moving only as Shared.Keep
+// says; anyone else's is ended with the app sessions signed in under it, and a
+// new one is made. It answers the shared session's id and the end of the way just
+// kept, for the sign-in's own app session, and sets the cookie.
 func (r *router) joinShared(ctx *azugo.Context, sess *session.Session) (string, time.Time, error) {
 	now := clock()
 	way := session.Way{
@@ -251,7 +284,7 @@ func (r *router) joinShared(ctx *azugo.Context, sess *session.Session) (string, 
 			r.Audit().SharedSessionCreated(ctx, sess.Subject, way.Method)
 			setCookie(ctx, sharedCookie, id+"."+secret, sh.ExpiresAt.Sub(now))
 
-			return id, sh.ExpiresAt, nil
+			return id, sh.Ways[len(sh.Ways)-1].Ends, nil
 		}
 		// Ended while this sign-in completed: a new one below.
 	} else if sh != nil {
@@ -269,7 +302,7 @@ func (r *router) joinShared(ctx *azugo.Context, sess *session.Session) (string, 
 	r.Audit().SharedSessionCreated(ctx, sess.Subject, way.Method)
 	setCookie(ctx, sharedCookie, id+"."+secret, sh.ExpiresAt.Sub(now))
 
-	return id, sh.ExpiresAt, nil
+	return id, sh.Ways[len(sh.Ways)-1].Ends, nil
 }
 
 // keepPerson writes the person a sign-in proved onto the shared session.

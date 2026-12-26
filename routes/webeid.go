@@ -66,14 +66,16 @@ func (r *router) completeCard(ctx *azugo.Context, flow *session.Flow, authToken 
 	// authenticated at this moment, by the card's key and its PIN.
 	stampSignIn(sess, time.Now().Unix(), cardAMR)
 
-	if !r.saveSignedIn(ctx, flow.ClientID, sid, sess) {
+	shared, ok := r.saveSignedIn(ctx, flow.ClientID, sid, sess)
+	if !ok {
 		return "", errCardAnswered
 	}
 
 	// An AI app's code waits for the person's choice of assistant.
 	if r.isAIApp(flow.ClientID) {
 		r.Audit().LoginSuccess(ctx, sess.Subject, sess.LoA, sess.LoginMethod)
-		r.askAssistant(ctx, flow, sid, sess)
+		flow.SharedID = shared
+		r.askAssistant(ctx, flow, sid, sess, bindBrowser(ctx))
 
 		return "", errCardAnswered
 	}

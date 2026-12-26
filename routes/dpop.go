@@ -54,6 +54,7 @@ func (r *router) verifyEndpointDPoP(ctx *azugo.Context, accessToken string) (thu
 
 	first, err := r.Replay().CheckAndSet(ctx, res.JTI, cfg.DPoPProofMaxAge+cfg.TokenClockSkewLeeway)
 	if err != nil {
+		refusing(ctx, reasonStore)
 		ctx.Error(err)
 
 		return "", false

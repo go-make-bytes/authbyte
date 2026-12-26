@@ -3,6 +3,33 @@
 Notable changes to this service, newest first, per release. This file is written for whoever
 runs the service or integrates against it.
 
+## v0.16.0
+
+**Before you deploy:** an AI app's sign-in now makes and joins the browser's shared session, and is answered from one.
+A sign-in made through an AI app therefore opens the single sign-on apps with no second sign-in, and another person
+signing in through an AI app ends the earlier person's app sessions. `SESSION_TTL` (default `12h`, unchanged) is the
+one length for the apps and the AI apps, counted from the first sign-in.
+
+### Changed
+
+- **One sign-in for the apps and the AI apps.** With a live shared session, an AI app's `/authorize` answers the page
+  where the assistant is chosen, with no visit to the identity provider. The connection is made only by the person's
+  press there. `prompt=none` stays `login_required` for an AI app, and a request that asks for a fresh sign-in
+  (`prompt=login`, `select_account`, a `max_age` the shared session cannot meet) or a way the person has not signed in
+  with goes to the provider. An AI app's connection is still a session of its own: signing out of an app leaves it,
+  and ending it leaves the apps.
+- **The page names the person**, *You are signed in as …*, with *Not you? Sign in again*, which asks for a fresh
+  sign-in for the same request. The choice is refused if, since the page was shown, the person signed out, the shared
+  session ended or another person signed in in that browser.
+
+### Fixed
+
+- **A later sign-in moves the end of a browser's sign-in only in its last hour.** The shared session ends
+  `SESSION_TTL` after its first sign-in, and a later sign-in by the same person gives it a whole `SESSION_TTL` again
+  only when less than an hour is left.
+- **A refused renewal is logged with its reason**, one `info` line `a renewal was refused` with `reason` and, for a
+  registered client, `client`. No answer changes.
+
 ## v0.15.1
 
 **Before you deploy:** if the discovery document of your `OIDC_UPSTREAM_AUTHORITY_URL` names an `issuer` other than

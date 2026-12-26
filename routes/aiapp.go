@@ -30,8 +30,10 @@ import (
 // both hold that the app asked for, its one resource as the audience, the lowest
 // assurance, and no proof-of-possession key, since an AI app holds none. Its
 // refresh token is good once, and every refresh asks the register again whether
-// the person still has that assistant there. A connection is a session of its
-// own, never the browser's shared one, so ending it ends nothing else.
+// the person still has that assistant there. Its sign-in is answered from the
+// browser's shared session where that fits, and makes or joins one, ending no
+// later than it does; the connection itself is a session of its own, recorded
+// under no shared one, so ending either ends nothing of the other.
 
 // assistantTicketPrefix keeps the assistant page's tickets apart from the
 // providers' states in the flow store.
@@ -88,7 +90,8 @@ func (r *router) isAIApp(clientID string) bool {
 // askAssistant ends an AI app's completed sign-in with the page where the person
 // chooses which of their assistants the app works as, in place of the code. The
 // sign-in's flow is kept under the page's own ticket, with the session it made.
-func (r *router) askAssistant(ctx *azugo.Context, flow *session.Flow, sid string, sess *session.Session) {
+// binding is the browser's, which the flow is bound to.
+func (r *router) askAssistant(ctx *azugo.Context, flow *session.Flow, sid string, sess *session.Session, binding string) {
 	ticket := randomToken(24)
 	choice := *flow
 	choice.SessionID = sid
@@ -106,7 +109,7 @@ func (r *router) askAssistant(ctx *azugo.Context, flow *session.Flow, sid string
 	}
 
 	app, _ := r.Registry().AIApp(flow.ClientID)
-	r.showAssistantPage(ctx, app, ticket, own)
+	r.showAssistantPage(ctx, app, ticket, own, binding, personName(sess), signInAgain(flow.Request))
 }
 
 // personsAssistants is the person's own assistants from the register; none when
@@ -120,14 +123,38 @@ func (r *router) personsAssistants(ctx *azugo.Context, subject string) ([]roleby
 	return resolver.Assistants(ctx, rolebyte.PersonKey(subject))
 }
 
+// personName is the name the sign-in carried for the person, or "": never an
+// identifier.
+func personName(sess *session.Session) string {
+	if n := strings.TrimSpace(sess.Name); n != "" {
+		return n
+	}
+
+	return strings.TrimSpace(sess.GivenName + " " + sess.FamilyName)
+}
+
+// signInAgain is the address of the AI app's own request asking for a fresh
+// sign-in (prompt=login), which no shared session answers; "" when the request
+// is not kept.
+func signInAgain(request string) string {
+	q, err := url.ParseQuery(request)
+	if err != nil || request == "" {
+		return ""
+	}
+	q.Set("prompt", "login")
+
+	return "/authorize?" + q.Encode()
+}
+
 // showAssistantPage answers with the sign-in page listing the person's own
 // assistants, each by its name and its workspace; one is still asked, so the
-// person sees which. None is the refusal in words, and no code.
-func (r *router) showAssistantPage(ctx *azugo.Context, app registry.SignInClient, ticket string, own []rolebyte.Assistant) {
+// person sees which. None is the refusal in words, and no code. The page offers
+// the way (again) to sign in as somebody else, and says whose sign-in it is where
+// the person's name is known.
+func (r *router) showAssistantPage(ctx *azugo.Context, app registry.SignInClient, ticket string, own []rolebyte.Assistant, binding, person, again string) {
 	lang := pageLanguage(ctx, "")
 	w := signin.For(lang)
 	name := appName(app)
-	binding := bindBrowser(ctx)
 
 	p := signin.Page{
 		Lang:         lang,
@@ -135,6 +162,10 @@ func (r *router) showAssistantPage(ctx *azugo.Context, app registry.SignInClient
 		Title:        signin.Fill(w.AssistantTitle, map[string]string{"app": name}),
 		Operator:     r.operatorLine(w, name),
 		OperatorMark: r.operatorMark != nil,
+	}
+	if again != "" {
+		before, after, _ := strings.Cut(w.SignedInAs, "{name}")
+		p.Who = &signin.Who{Before: before, Name: person, After: after, Again: again, Link: w.NotYou}
 	}
 	if len(own) == 0 {
 		p.Notice = &signin.Notice{Text: w.NoAssistant}
@@ -207,6 +238,15 @@ func (r *router) chooseAssistant(ctx *azugo.Context) {
 
 		return
 	}
+	// Read before the ticket is spent: an outage is no change of the sign-in,
+	// and the page can be pressed again once the store answers.
+	sharedID, shared, err := r.readShared(ctx)
+	if err != nil {
+		r.cannotStart(ctx, fasthttp.StatusServiceUnavailable, pkerrors.NewProblem("err:upstream:unavailable",
+			pkerrors.WithStatus(fasthttp.StatusServiceUnavailable)), "")
+
+		return
+	}
 	flow, err := r.Session().ConsumeFlow(ctx, assistantTicketPrefix+*ticket)
 	if err != nil || flow.SessionID == "" {
 		// Used, expired, or never a page's: the sign-in starts again at the app.
@@ -228,6 +268,15 @@ func (r *router) chooseAssistant(ctx *azugo.Context) {
 
 	sess, err := r.Session().LoadSession(ctx, flow.SessionID)
 	if err != nil {
+		r.cannotStart(ctx, fasthttp.StatusUnauthorized, corehttp.UnauthorizedError{}, "")
+
+		return
+	}
+	// The browser must still hold the shared session the page was shown under,
+	// for the same person: a sign-out, its end or another person's sign-in since
+	// ends the attempt.
+	if shared == nil || sharedID != flow.SharedID || shared.Subject != sess.Subject {
+		r.Audit().LoginFailure(ctx, "assistant choice after the browser's sign-in changed")
 		r.cannotStart(ctx, fasthttp.StatusUnauthorized, corehttp.UnauthorizedError{}, "")
 
 		return
@@ -288,7 +337,12 @@ func oauthError(ctx *azugo.Context, status int, code string) {
 // grantForApp answers an AI app at the token endpoint: the code exchange or a
 // refresh, with no proof-of-possession key, which an AI app holds none of.
 func (r *router) grantForApp(ctx *azugo.Context, grant string, app registry.SignInClient) {
+	if grant == "refresh_token" {
+		defer r.logRefusedRenewal(ctx, app.ClientID)
+	}
 	if _, ok := r.authenticateSignIn(ctx, app.ClientID); !ok {
+		refusing(ctx, reasonClient)
+
 		return
 	}
 	// Named again at the token endpoint, it must be the app's one resource
@@ -296,6 +350,7 @@ func (r *router) grantForApp(ctx *azugo.Context, grant string, app registry.Sign
 	resources := ctx.Request().PostArgs().PeekMulti("resource")
 	if len(resources) > 1 || (len(resources) == 1 && !registry.SameResource(app.Audience, string(resources[0]))) ||
 		(len(resources) == 0 && grant == "authorization_code") {
+		refusing(ctx, reasonResource)
 		oauthError(ctx, fasthttp.StatusBadRequest, "invalid_target")
 
 		return
@@ -386,6 +441,7 @@ func (r *router) appCodeExchange(ctx *azugo.Context, app registry.SignInClient) 
 func (r *router) appRefresh(ctx *azugo.Context, app registry.SignInClient) {
 	token := string(ctx.Request().PostArgs().Peek("refresh_token"))
 	if token == "" {
+		refusing(ctx, reasonRequest)
 		oauthError(ctx, fasthttp.StatusBadRequest, "invalid_request")
 
 		return
@@ -395,15 +451,18 @@ func (r *router) appRefresh(ctx *azugo.Context, app registry.SignInClient) {
 	grant, err := r.Session().LoadRefresh(ctx, key)
 	if err != nil {
 		if !errors.Is(err, session.ErrNotFound) {
+			refusing(ctx, reasonStore)
 			storeRefusal(ctx, err)
 
 			return
 		}
+		refusing(ctx, reasonUnknownToken)
 		oauthError(ctx, fasthttp.StatusBadRequest, "invalid_grant")
 
 		return
 	}
 	if grant.ClientID != app.ClientID {
+		refusing(ctx, reasonOtherClient)
 		oauthError(ctx, fasthttp.StatusBadRequest, "invalid_grant")
 
 		return
@@ -412,17 +471,20 @@ func (r *router) appRefresh(ctx *azugo.Context, app registry.SignInClient) {
 	sess, err := r.Session().LoadSession(ctx, grant.SessionID)
 	if err != nil {
 		if !errors.Is(err, session.ErrNotFound) {
+			refusing(ctx, reasonStore)
 			storeRefusal(ctx, err)
 
 			return
 		}
 		// The connection has ended; its grant outlived it.
 		_ = r.Session().DeleteRefresh(ctx, key)
+		refusing(ctx, reasonSessionEnded)
 		oauthError(ctx, fasthttp.StatusBadRequest, "invalid_grant")
 
 		return
 	}
 	if grant.Rotated {
+		refusing(ctx, reasonReused)
 		r.reusedRefresh(ctx, grant.SessionID, sess, key)
 
 		return
@@ -441,15 +503,18 @@ func (r *router) appRefresh(ctx *azugo.Context, app registry.SignInClient) {
 	claimed, err := r.Session().TakeRefresh(ctx, key)
 	if err != nil {
 		if !errors.Is(err, session.ErrNotFound) {
+			refusing(ctx, reasonStore)
 			storeRefusal(ctx, err)
 
 			return
 		}
+		refusing(ctx, reasonReused)
 		oauthError(ctx, fasthttp.StatusBadRequest, "invalid_grant")
 
 		return
 	}
 	if claimed.Rotated || claimed.SessionID != grant.SessionID {
+		refusing(ctx, reasonReused)
 		r.reusedRefresh(ctx, grant.SessionID, sess, key)
 
 		return
@@ -461,6 +526,7 @@ func (r *router) appRefresh(ctx *azugo.Context, app registry.SignInClient) {
 		SessionID: grant.SessionID,
 		ClientID:  app.ClientID,
 	}, sess.ExpiresAt); err != nil {
+		refusing(ctx, reasonStore)
 		storeRefusal(ctx, err)
 
 		return
@@ -470,6 +536,7 @@ func (r *router) appRefresh(ctx *azugo.Context, app registry.SignInClient) {
 		ClientID:  app.ClientID,
 		Rotated:   true,
 	}, sess.ExpiresAt); err != nil {
+		refusing(ctx, reasonStore)
 		storeRefusal(ctx, err)
 
 		return
@@ -477,10 +544,12 @@ func (r *router) appRefresh(ctx *azugo.Context, app registry.SignInClient) {
 	sess.RefreshKey = nextKey
 	if err := r.Session().ReplaceSession(ctx, grant.SessionID, sess); err != nil {
 		if errors.Is(err, session.ErrNotFound) {
+			refusing(ctx, reasonSessionEnded)
 			oauthError(ctx, fasthttp.StatusBadRequest, "invalid_grant")
 
 			return
 		}
+		refusing(ctx, reasonStore)
 		storeRefusal(ctx, err)
 
 		return
@@ -507,6 +576,7 @@ func (r *router) reusedRefresh(ctx *azugo.Context, sid string, sess *session.Ses
 func (r *router) connectionScopes(ctx *azugo.Context, app registry.SignInClient, sid string, sess *session.Session, keys ...string) ([]string, bool) {
 	own, err := r.personsAssistants(ctx, sess.Subject)
 	if err != nil {
+		refusing(ctx, reasonRegister)
 		r.registerUnavailable(ctx, rolebyte.PersonKey(sess.Subject), err)
 
 		return nil, false
@@ -515,6 +585,7 @@ func (r *router) connectionScopes(ctx *azugo.Context, app registry.SignInClient,
 		return a.TenantID == sess.Tenant && a.Key == sess.Assistant
 	})
 	if i < 0 || sess.Assistant == "" {
+		refusing(ctx, reasonAssistant)
 		if r.endConnection(ctx, sid, sess, keys...) {
 			oauthError(ctx, fasthttp.StatusBadRequest, "invalid_grant")
 		}
@@ -532,6 +603,7 @@ func (r *router) connectionScopes(ctx *azugo.Context, app registry.SignInClient,
 // is ended then, rather than said ended while it goes on.
 func (r *router) endConnection(ctx *azugo.Context, sid string, sess *session.Session, keys ...string) bool {
 	if err := r.Session().DeleteSession(ctx, sid); err != nil && !errors.Is(err, session.ErrNotFound) {
+		refusing(ctx, reasonStore)
 		storeRefusal(ctx, err)
 
 		return false
@@ -541,6 +613,7 @@ func (r *router) endConnection(ctx *azugo.Context, sid string, sess *session.Ses
 			continue
 		}
 		if err := r.Session().DeleteRefresh(ctx, k); err != nil && !errors.Is(err, session.ErrNotFound) {
+			refusing(ctx, reasonStore)
 			storeRefusal(ctx, err)
 
 			return false

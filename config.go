@@ -147,8 +147,9 @@ type Configuration struct {
 	DPoPProofMaxAge      time.Duration `mapstructure:"dpop_proof_max_age" validate:"required,gt=0"`
 	TokenClockSkewLeeway time.Duration `mapstructure:"token_clock_skew_leeway" validate:"gte=0"`
 
-	// SessionTTL is a session's whole lifetime from its sign-in: refreshes are
-	// refused once it has run out, whatever was saved on the session since.
+	// SessionTTL is how long one sign-in lasts, counted from the browser's first:
+	// a session made later under the same shared session ends no later than it,
+	// and refreshes are refused once it has run out, whatever was saved since.
 	SessionTTL time.Duration `mapstructure:"session_ttl" validate:"required,gt=0"`
 
 	// Server DPoP-Nonce (required from day one; spec decision A-3).

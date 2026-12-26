@@ -589,7 +589,13 @@ func TestAnEndedWayAnswersNothing(t *testing.T) {
 	app, mem, _ := sharedApp(t, nil)
 	ended := aWay(identity.LoginWebEID)
 	ended.Ends = time.Now().Add(-time.Minute)
-	cookie := seedShared(t, mem, "sub-anna", annasCode, ended, aWay(identity.LoginEParakstsMobile))
+	cookie := seedShared(t, mem, "sub-anna", annasCode, aWay(identity.LoginEParakstsMobile))
+	// A way with an end of its own, as a shorter session lifetime leaves it.
+	id, _, _ := strings.Cut(cookie, ".")
+	sh, err := mem.LoadShared(context.Background(), id)
+	qt.Assert(t, qt.IsNil(err))
+	sh.Keep(ended)
+	qt.Assert(t, qt.IsNil(mem.ReplaceShared(context.Background(), id, sh)))
 
 	tc := app.TestClient()
 	a := authorizeIn(t, tc, "second-app", secondReturn, url.Values{"acr_values": {identity.LoginWebEID}},
