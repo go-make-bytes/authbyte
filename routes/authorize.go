@@ -71,6 +71,14 @@ func (r *router) authorize(ctx *azugo.Context) {
 		return
 	}
 
+	// An AI app's connection is the person's press on the assistant page, so it
+	// is never answered where no page may be shown.
+	if req.signAsk.none && req.client.Kind == registry.KindAIApp {
+		r.refuseAtClient(ctx, req, "login_required", "the person must choose an assistant")
+
+		return
+	}
+
 	// A person already signed in in this browser, whom the request fits, is
 	// answered with no page [OIDC Core §3.1.2.3].
 	if r.answerFromShared(ctx, req) {
@@ -210,7 +218,8 @@ func newFlow(req *authorizeRequest, methods []string, binding string, fromPage b
 		Picker:              fromPage,
 		AppScopes:           req.appScopes,
 	}
-	if fromPage {
+	// The assistant page links back to an AI app's request, to sign in again.
+	if fromPage || req.client.Kind == registry.KindAIApp {
 		flow.Request = req.params.encode()
 	}
 
@@ -462,7 +471,8 @@ func (r *router) callback(ctx *azugo.Context, entry *upstream.Entry) {
 	// provider named that are registered ones; nothing authbyte did not see.
 	stampSignIn(sess, authTime, registeredAMR(info.AMR))
 
-	if !r.saveSignedIn(ctx, flow.ClientID, sid, sess) {
+	shared, ok := r.saveSignedIn(ctx, flow.ClientID, sid, sess)
+	if !ok {
 		return
 	}
 
@@ -470,7 +480,8 @@ func (r *router) callback(ctx *azugo.Context, entry *upstream.Entry) {
 
 	// An AI app's code waits for the person's choice of assistant.
 	if r.isAIApp(flow.ClientID) {
-		r.askAssistant(ctx, flow, sid, sess)
+		flow.SharedID = shared
+		r.askAssistant(ctx, flow, sid, sess, bindBrowser(ctx))
 
 		return
 	}
@@ -550,37 +561,31 @@ func (r *router) establishSession(ctx *azugo.Context, flow *session.Flow, id ide
 }
 
 // saveSignedIn makes a completed sign-in the browser's shared session and stores
-// its new app session for client, given its whole lifetime from now. ok is false
-// when the answer is already written.
-func (r *router) saveSignedIn(ctx *azugo.Context, client, sid string, sess *session.Session) bool {
-	// An AI app's connection is a session of its own: it joins no browser's shared
-	// session, so neither ends with the other.
-	if r.isAIApp(client) {
-		if err := r.Session().CreateSession(ctx, sid, sess, r.Config().SessionTTL); err != nil {
-			ctx.Error(err)
-
-			return false
-		}
-
-		return true
-	}
-
-	shared, _, err := r.joinShared(ctx, sess)
+// its new app session for client, which ends with the way just kept, never after
+// the shared session. It
+// answers the shared session's id. ok is false when the answer is already
+// written.
+func (r *router) saveSignedIn(ctx *azugo.Context, client, sid string, sess *session.Session) (string, bool) {
+	shared, end, err := r.joinShared(ctx, sess)
 	if err != nil {
 		ctx.Error(err)
 
-		return false
+		return "", false
 	}
-	sess.Shared = shared
+	// An AI app's connection is a session of its own: it is recorded under no
+	// shared session, so neither ends with the other.
+	if !r.isAIApp(client) {
+		sess.Shared = shared
+	}
 
 	// The session is recorded under the shared one when its code is redeemed.
-	if err := r.Session().CreateSession(ctx, sid, sess, r.Config().SessionTTL); err != nil {
+	if err := r.Session().CreateSession(ctx, sid, sess, end.Sub(clock())); err != nil {
 		ctx.Error(err)
 
-		return false
+		return "", false
 	}
 
-	return true
+	return shared, true
 }
 
 // answeredBy reports whether a provider's answer came from the provider the

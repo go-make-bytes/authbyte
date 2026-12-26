@@ -87,6 +87,21 @@ sign_in_clients:
     enabled: true
     redirect_uris: [https://plain.example/cb]
     methods: [upstream]
+  - client_id: sso-app
+    type: public
+    audience: sso-api
+    enabled: true
+    redirect_uris: [https://sso.example/cb]
+    post_logout_redirect_uris: [https://sso.example/]
+    methods: [upstream]
+    single_sign_on: true
+  - client_id: signer
+    type: public
+    audience: signer-api
+    enabled: true
+    redirect_uris: [https://signer.example/cb]
+    methods: [upstream]
+    signing: true
 `
 
 // The people in these tests sign in through the directory as these ids, and the

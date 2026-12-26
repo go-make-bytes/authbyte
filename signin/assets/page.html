@@ -31,6 +31,9 @@
 {{- with .Notice}}
 <div class="alert{{if .Amber}} amber{{end}}" role="alert">{{.Text}}</div>
 {{- end}}
+{{- with .Who}}
+<div class="who">{{if .Name}}<span>{{.Before}}<b>{{.Name}}</b>{{.After}}</span>{{end}}<a href="{{.Again}}">{{.Link}}</a></div>
+{{- end}}
 {{- if .Ways}}
 <form class="waylist" method="post" action="{{.Action}}">
 <input type="hidden" name="csrf" value="{{.Token}}">

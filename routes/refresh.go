@@ -41,11 +41,13 @@ type refreshLoader interface {
 func refreshedSession(ctx *azugo.Context, store refreshLoader, token, clientID string) (*session.Session, string, bool) {
 	grant, err := store.LoadRefresh(ctx, refreshKey(token))
 	if err != nil {
+		refusing(ctx, lookupReason(err, reasonUnknownToken))
 		storeRefusal(ctx, err)
 
 		return nil, "", false
 	}
 	if grant.ClientID == "" || grant.ClientID != clientID {
+		refusing(ctx, reasonOtherClient)
 		ctx.Error(corehttp.UnauthorizedError{})
 
 		return nil, "", false
@@ -53,6 +55,7 @@ func refreshedSession(ctx *azugo.Context, store refreshLoader, token, clientID s
 
 	sess, err := store.LoadSession(ctx, grant.SessionID)
 	if err != nil {
+		refusing(ctx, lookupReason(err, reasonSessionEnded))
 		storeRefusal(ctx, err)
 
 		return nil, "", false
@@ -71,12 +74,23 @@ func refreshBoundSession(ctx *azugo.Context, store refreshLoader, token, clientI
 	}
 
 	if sess.Thumbprint == "" || sess.Thumbprint != thumbprint {
+		refusing(ctx, reasonOtherKey)
 		ctx.Error(corehttp.UnauthorizedError{})
 
 		return nil, "", false
 	}
 
 	return sess, sid, true
+}
+
+// lookupReason is why a failed store read refuses a renewal: gone when the
+// entry is, the store otherwise.
+func lookupReason(err error, gone string) string {
+	if errors.Is(err, session.ErrNotFound) {
+		return gone
+	}
+
+	return reasonStore
 }
 
 // storeRefusal answers a failed store read: 401 for an entry that is gone, 503

@@ -76,6 +76,10 @@ type Flow struct {
 	// choice of assistant, the session the sign-in made: the flow is then the
 	// assistant page's, kept under the page's own ticket.
 	SessionID string `json:"session_id,omitempty"`
+	// SharedID is, for the assistant page's flow, the browser's shared session
+	// the page was shown under: the choice is taken only while the browser still
+	// holds that one, for the same person.
+	SharedID string `json:"shared_id,omitempty"`
 }
 
 // AppCode binds an issued application authorization code (Auth→SPA) to the

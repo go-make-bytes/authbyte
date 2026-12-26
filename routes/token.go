@@ -370,9 +370,25 @@ func (r *router) token(ctx *azugo.Context) {
 		}
 	}
 
+	if grant == "refresh_token" {
+		// The client id is read here for the log line alone.
+		id, _ := ctx.Form.StringOptional("client_id")
+		defer func() {
+			if id == nil {
+				id = new(string)
+			}
+			r.logRefusedRenewal(ctx, *id)
+		}()
+	}
+
 	// Every other issuance hop is DPoP-bound; the proof carries no access token.
 	thumbprint, ok := r.verifyEndpointDPoP(ctx, "")
 	if !ok {
+		// An unanswering proof store has already named itself.
+		if ctx.UserValue(refusalKey) == nil {
+			refusing(ctx, reasonProof)
+		}
+
 		return
 	}
 
@@ -753,6 +769,7 @@ func (r *router) serviceAccountScopes(ctx *azugo.Context, clientID, tenant, audi
 func (r *router) grantRefreshToken(ctx *azugo.Context, thumbprint string) {
 	refresh, err := ctx.Form.String("refresh_token")
 	if err != nil {
+		refusing(ctx, reasonRequest)
 		ctx.Error(err)
 
 		return
@@ -760,6 +777,7 @@ func (r *router) grantRefreshToken(ctx *azugo.Context, thumbprint string) {
 
 	clientID, err := ctx.Form.String("client_id")
 	if err != nil {
+		refusing(ctx, reasonRequest)
 		ctx.Error(err)
 
 		return
@@ -767,6 +785,8 @@ func (r *router) grantRefreshToken(ctx *azugo.Context, thumbprint string) {
 
 	signIn, ok := r.authenticateSignIn(ctx, clientID)
 	if !ok {
+		refusing(ctx, reasonClient)
+
 		return
 	}
 
@@ -780,6 +800,13 @@ func (r *router) grantRefreshToken(ctx *azugo.Context, thumbprint string) {
 	// (the leaver guarantee rides short sessions).
 	outcome, ok := r.userScopes(ctx, sess, sess.ClientID, sess.Tenant, atRefresh)
 	if !ok {
+		// The register could not answer, or holds no membership that allows it.
+		if ctx.Response().StatusCode() == fasthttp.StatusBadGateway {
+			refusing(ctx, reasonRegister)
+		} else {
+			refusing(ctx, reasonMembership)
+		}
+
 		return
 	}
 

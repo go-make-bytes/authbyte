@@ -68,6 +68,9 @@ type Words struct {
 	// choices, and the refusal for a person with none.
 	AssistantTitle, AssistantLead, AssistantHint string
 	NoAssistant                                  string
+	// Whose sign-in the assistant page stands on ({name} the person), and the
+	// link that signs in again as somebody else.
+	SignedInAs, NotYou string
 }
 
 // CardSoftwareURL is where a person gets the card software and its browser
@@ -107,6 +110,8 @@ var words = map[string]Words{
 		AssistantLead:  "Choose which of your assistants {app} works as. It does only what you and that assistant may both do.",
 		AssistantHint:  "You can sign {app} out at any time.",
 		NoAssistant:    "You have no assistant in any workspace. An administrator makes one for you in People & access.",
+		SignedInAs:     "You are signed in as {name}",
+		NotYou:         "Not you? Sign in again",
 	},
 	"lv": {
 		Self:           "Latviešu",
@@ -137,6 +142,8 @@ var words = map[string]Words{
 		AssistantLead:  "Izvēlieties, kurš no jūsu asistentiem būs {app}. Tas darīs tikai to, ko drīkstat gan jūs, gan šis asistents.",
 		AssistantHint:  "{app} varat atslēgt jebkurā brīdī.",
 		NoAssistant:    "Jums nav neviena asistenta nevienā darbvietā. Administrators to izveido jums sadaļā Cilvēki un piekļuve.",
+		SignedInAs:     "Jūs pieslēdzāties kā {name}",
+		NotYou:         "Tas neesat jūs? Pieslēdzieties no jauna",
 	},
 }
 
@@ -253,12 +260,17 @@ type Card struct {
 	Action, Nonce, State string
 }
 
+// Who says whose sign-in the page stands on: the line around the person's name,
+// and the link (Again its address, Link its words) to sign in as somebody else.
+type Who struct{ Before, Name, After, Again, Link string }
+
 // Page is everything one showing of the page says.
 type Page struct {
 	Lang         string
 	Words        Words
 	Title, Lead  string
 	Notice       *Notice
+	Who          *Who
 	Ways         []Way
 	Action       string
 	Token        string

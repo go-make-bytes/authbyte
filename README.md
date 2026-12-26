@@ -229,6 +229,13 @@ the cookie's secret, and the secret is replaced at every sign-in.
 
 A client whose registration says `single_sign_on: true` is answered from it with no page: `/authorize` sends the
 browser straight back with a code when the shared session fits the request, and otherwise goes on as without one.
+An AI app (`kind: ai_app`) is answered from it too, by its kind, with the page where the person chooses the assistant
+(see AI apps under Tokens); it is never answered with no page, and its `prompt=none` is `login_required`.
+
+**The end counts from the first sign-in.** A shared session ends `SESSION_TTL` after the sign-in that made it, and
+every session made under it ends no later than the shared session did when that session was made. A later sign-in by
+the same person moves that end only when less than an hour of it is left, giving the same shared session a whole
+`SESSION_TTL` from that sign-in. After the end a fresh sign-in starts a new shared session.
 
 | The request is answered from the shared session when | Source |
 |---|---|
@@ -237,7 +244,7 @@ browser straight back with a code when the shared session fits the request, and 
 | the client's tokens carry no identity code, or the person has one | the client's `claims` |
 | the client requires no membership, or the register already holds one for the person (read only; no admission) | the client's `membership_required` |
 
-The answer is a new session: its own refresh token and `sid`; its ID token states the way it rests on (`acr`, `amr`)
+The answer to an app is a new session: its own refresh token and `sid`; its ID token states the way it rests on (`acr`, `amr`)
 and that sign-in's `auth_time`; it ends when that way ends, never later. No tenant is kept on the shared session: an
 organisation is chosen per session, at its token issue. `prompt=none` is answered the same way, or `login_required` at
 the client.
@@ -259,7 +266,7 @@ the client.
   are read from the provider at a sign-in.
 - **Security events:** kind `shared_session_created`, `shared_session_reused` (with the client),
   `shared_session_refused` (with the client and why) and `shared_session_ended` (with why, and `sessions`: how many
-  sessions ended with it).
+  sessions ended with it). For an AI app, `shared_session_reused` is recorded when the assistant page is shown.
 
 ## Architecture
 
@@ -335,7 +342,7 @@ sequenceDiagram
     else permitted (mobileid / mobile-eid / sc_plugin where named / upstream)
         AC->>PG: identity.upsert (person keyed on the identity code <br/> a codeless directory login by its credential)
         AC-->>AC: GDPR access record (routine, fail-open)
-        AC->>RD: SET sessions:{sid} NX (session, lifetime from now, SESSION_TTL)
+        AC->>RD: SET sessions:{sid} NX (session, until the end of its sign-in, at most SESSION_TTL)
         AC->>RD: SET codes:{appCode} (bound to session + PKCE, TTL 60s)
         AC-->>SPA: 302 → redirect_uri?code&state
     end
@@ -368,7 +375,7 @@ and a signing service falls back to resolving identities itself when fields are
 missing. Certificates carry personal data: they are never logged and die with
 the session. A sign-in through any other client fetches and keeps none of it.
 
-**The refresh token is a value of its own.** The first code exchange of a session answers a new random `refresh_token`; the session's internal id never leaves the service, and the store keeps the token only as a hash, under which it records the session and the client it was issued to. A refresh (`grant_type=refresh_token`, `refresh_token`, `client_id`) re-issues a user token only for the client the token was issued to and only when the caller presents the **same DPoP key** the session was bound to at the code exchange, so a refresh token taken from its client is useless. Tokens are not rotated: two refreshes of one session at the same moment both succeed. A session lives `SESSION_TTL` (12h) from its sign-in and nothing saved on it later extends that; at its end every refresh is refused. A refresh token that is gone, another client's, or whose session has ended is refused `401`. A session store that cannot be read answers `503` `err:upstream:unavailable`, because it says nothing about the session: a caller that ends its own session on a refusal keeps it through an outage here.
+**The refresh token is a value of its own.** The first code exchange of a session answers a new random `refresh_token`; the session's internal id never leaves the service, and the store keeps the token only as a hash, under which it records the session and the client it was issued to. A refresh (`grant_type=refresh_token`, `refresh_token`, `client_id`) re-issues a user token only for the client the token was issued to and only when the caller presents the **same DPoP key** the session was bound to at the code exchange, so a refresh token taken from its client is useless. Tokens are not rotated: two refreshes of one session at the same moment both succeed. A session lives at most `SESSION_TTL` (12h), ends no later than the browser's shared session it was made under, which counts from the first sign-in (see Single sign-on), and nothing saved on it later extends that; at its end every refresh is refused. A refused renewal is logged at `info`, `a renewal was refused`, with a fixed `reason`: `request`, `client`, `proof`, `unknown_token` (no grant is kept: it ran out, was signed out or ended, or never existed), `other_client`, `other_key`, `session_ended`, `reused`, `resource`, `assistant`, `membership`, `register`, `store`, `other`. A refresh token that is gone, another client's, or whose session has ended is refused `401`. A session store that cannot be read answers `503` `err:upstream:unavailable`, because it says nothing about the session: a caller that ends its own session on a refusal keeps it through an outage here.
 
 **Sign-out runs in two legs.** The client first ends the session at this service, server to server: `POST /revoke` with `token` (the refresh token), `client_id` and a DPoP proof of the session's key ([RFC 7009]). The session and its refresh token are deleted and the ending is recorded as a security event naming the person. The right token from another client, or without the session's key, is refused `401` and the session goes on; a token this service does not hold is answered `200`, because there is nothing to end ([RFC 7009 §2.2]). A session signed in under the browser's shared session ends that and every other session under it too (single sign-on, above). Then the client sends the browser to `GET /logout?client_id=…&redirect_uri=…&login_method=…`, which carries no value naming the session: it ends the shared session its cookie names, if any, and decides whether the browser passes through the identity provider's logout first.
 
@@ -409,16 +416,20 @@ All tokens are ES256 JWTs (RFC 7519) minted in `issuer/`. Access tokens are type
 
 **AI apps** ([MCP 2026-07-28 basic/authorization]). An AI app's `/authorize` names its one `resource`
 (RFC 8707), refused `invalid_target` otherwise, and asks only for boxes from its row (`invalid_scope`);
-it chooses no tenant. After the person's usual sign-in, a page lists **the person's own assistants**
+it chooses no tenant. After the person's usual sign-in, or at once where the browser's shared session fits the
+request (see Single sign-on; an AI app's completed sign-in also makes or joins it), a page lists **the person's own assistants**
 (the register's `/api/v1/sign-in/assistants`), each by its name and its workspace; one is still asked,
 none is a refusal in words and no code. The choice is posted once, from this page, in the browser the
 sign-in began in, with the page's token; the assistant must still be the person's as the register
-answers then. The app's code exchange and refreshes take no DPoP proof and answer RFC 6749 §5.2 errors
+answers then, and the browser must still hold the shared session the page was shown under, for the same person: after
+a sign-out, its end or another person's sign-in the press is refused. Where the sign-in carried a name the page says
+*You are signed in as …*, with *Not you? Sign in again*, the same request with `prompt=login`. The app's code exchange and refreshes take no DPoP proof and answer RFC 6749 §5.2 errors
 (`invalid_grant`, `invalid_target`, `invalid_request`). **Its refresh token is good once:** each refresh
 answers a new one, and one used again ends that connection. **Every refresh asks the register again:**
 the assistant removed or given to another person, or the person gone from the workspace, ends the
 connection; a box the assistant lost is gone from the next token. A connection is a session of its own,
-not the browser's shared one, lasting at most `SESSION_TTL`; the app ends it at `/revoke` with its
+recorded under no shared one, ending no later than the shared session it was made under; signing out of an app
+leaves it connected; the app ends it at `/revoke` with its
 refresh token and no key, which ends nothing else. **A connection is named and listed:** when the app redeems its
 code the connection gets a public name of its own (never its session's key or a token), its time of connecting, and a
 place in its assistant's index (per workspace and assistant, until the connection's end); each app token states that
@@ -454,10 +465,10 @@ The shared cache (Valkey or Redis, `CACHE_*`) holds only short-lived auth-flow a
 |---|---|---|---|
 | `flows:{state}` | in-progress login (PKCE, client, redirect, the browser's binding, Web eID nonce) | 10m | consumed with `GETDEL` (atomic single use) |
 | `codes:{appCode}` | app authorization code → session + PKCE | 60s | consumed with `GETDEL` (replay-safe) |
-| `sessions:{sid}` | user session (subject, loa, method, scopes, DPoP thumbprint, the end of its lifetime, signing capabilities) | `SESSION_TTL` from the sign-in | created with `SET … NX`; every later save is `SET … XX` for what is left of its lifetime, so a session ended meanwhile stays ended and nothing extends it. `sid` never leaves the service. Capabilities hold identity certificates (personal data) — session-bound by design, never logged |
+| `sessions:{sid}` | user session (subject, loa, method, scopes, DPoP thumbprint, the end of its lifetime, signing capabilities) | until its sign-in ends: at most `SESSION_TTL`, never after its shared session | created with `SET … NX`; every later save is `SET … XX` for what is left of its lifetime, so a session ended meanwhile stays ended and nothing extends it. `sid` never leaves the service. Capabilities hold identity certificates (personal data) — session-bound by design, never logged |
 | `refresh:{hash}` | the session id and the client a refresh token was issued to | the session's remaining lifetime | keyed by the SHA-256 of the token; the token itself is never stored. Deleted at `/revoke` |
 | `dpop-proofs:{jti}` | seen DPoP proof ids | proof max-age + leeway | `SET … NX`: one-time-use across every instance |
-| `shared:{id}` | a browser's shared session: the person (subject, names, identity code, directory), each way they signed in with (method, level, `auth_time`, `amr`, its end), the hash of the cookie's secret | until its last way ends (`SESSION_TTL` after that way's sign-in) | created with `SET … NX`; a sign-in by the same person rewrites it with `SET … XX`; no tenant is kept on it |
+| `shared:{id}` | a browser's shared session: the person (subject, names, identity code, directory), each way they signed in with (method, level, `auth_time`, `amr`, its end), the hash of the cookie's secret | until `SESSION_TTL` after its first sign-in; a later sign-in moves it only in its last hour (see Single sign-on) | created with `SET … NX`; a sign-in by the same person rewrites it with `SET … XX`; no tenant is kept on it |
 | `shared-apps:{id}` | the sessions signed in under a shared session, by client | the shared session's end | written when a code is redeemed, by one script that answers the client's earlier session, which is then ended; deleted with the shared session |
 
 A cache span in a trace is named by its operation and instance (`GET sessions`) and never by its key, because every key here is a session id, a token hash, a code, a login state or a proof id. Sessions and flows held under the earlier key layout (`flow:`, `code:`, `sess:`) are not read: taking this version signs everyone out once.
@@ -645,7 +656,7 @@ can be stated alongside the country.
 | `CACHE_PASSWORD` (`_FILE`) | — | The store's password. A `CACHE_PASSWORD_FILE` that is missing or empty **stops the start**, rather than connecting without the password |
 | `CACHE_KEY_PREFIX` | — | A prefix for every key, when several services share one database |
 | `CACHE_CLIENT_CACHE` | `false` | Client-side caching; off, because the store never reads through it and a server or user that refuses it would refuse the connection |
-| `SESSION_TTL` | `12h` | A session's whole lifetime from its sign-in. Nothing saved on the session later extends it; at its end every refresh is refused |
+| `SESSION_TTL` | `12h` | How long one sign-in lasts, apps and AI apps alike, counted from the browser's first sign-in; a later sign-in moves it only when less than an hour is left. Nothing saved on a session extends it; at its end every refresh is refused |
 | `SERVICE_CLIENT_REGISTRY` (`_FILE`) | — | The client registry (below): every service client and every sign-in client (secret store) |
 
 **TLS is selected by the URL scheme.** `rediss://…` connects over TLS; `redis://…` does not. `skip_verify=true` only relaxes certificate verification on a `rediss://` address; on a `redis://` address the start is refused (`skip_verify requires a TLS connection string scheme`) rather than the connection being upgraded silently, so a TLS endpoint must always be addressed as `rediss://`.
