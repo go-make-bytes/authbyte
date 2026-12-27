@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-quicktest/qt"
 	"github.com/spf13/viper"
@@ -50,6 +51,25 @@ func TestDefaultsGiveDistinctACRs(t *testing.T) {
 	qt.Check(t, qt.Not(qt.Equals(mobile, eidScan)))
 	qt.Check(t, qt.Equals(plugin, "urn:eparaksts:authentication:flow:sc_plugin"))
 	qt.Check(t, qt.Equals(v.GetString("eparaksts_acr_eid"), ""))
+}
+
+// The quiet asks have a higher limit than the requests a person starts, by
+// default one that holds an office of fifty people, each with four
+// applications opened within a minute, and it is set from the environment.
+func TestTheSignInLimitsAreApart(t *testing.T) {
+	c := NewConfiguration()
+	v := viper.New()
+	c.Bind("", v)
+	qt.Check(t, qt.Equals(v.GetInt("sign_in_rate_limit"), 60))
+	qt.Check(t, qt.Equals(v.GetInt("sign_in_quiet_rate_limit"), 300))
+	t.Setenv("SIGN_IN_QUIET_RATE_LIMIT", "7")
+	qt.Check(t, qt.Equals(v.GetInt("sign_in_quiet_rate_limit"), 7))
+
+	c.SignInQuietRateLimit, c.SignInRateWindow = 7, time.Minute
+	qt.Check(t, qt.Equals(c.SignInQuietRate().Limit, 7))
+	qt.Check(t, qt.IsTrue(c.SignInQuietRate().Enabled))
+	c.SignInQuietRateLimit = 0
+	qt.Check(t, qt.IsFalse(c.SignInQuietRate().Enabled))
 }
 
 // TestUpstreamConfigKeysBindToEnvironment proves that every upstream-connector

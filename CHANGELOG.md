@@ -3,6 +3,61 @@
 Notable changes to this service, newest first, per release. This file is written for whoever
 runs the service or integrates against it.
 
+## v0.16.1
+
+**Before you deploy:** nothing must be set. `/authorize` requests with `prompt=none` now count against their own
+limit, `SIGN_IN_QUIET_RATE_LIMIT` (300 per address per `SIGN_IN_RATE_WINDOW`; `0` turns it off), and no longer
+against `SIGN_IN_RATE_LIMIT`: where `SIGN_IN_RATE_LIMIT` is `0` or above 300, set the new one to match. A client
+that sends a parameter twice at `/authorize` or `/token` is now refused. A program that passes its own session store
+(`SetSessionStore`) adds `SharedAppEnded`, and its `PutSharedApp` keeps a replaced app session listed until then.
+
+### Added
+
+- **The page that connects an assistant names the host the answer goes to**, in the page's languages, when the app's
+  return address is not the person's own computer.
+
+### Fixed
+
+- **An office behind one address no longer runs into the sign-in limit because its applications ask quietly.** A
+  `prompt=none` request over its own limit goes back to the application's registered address with `login_required`.
+- **A parameter given more than once is refused** (RFC 6749 §3.1, §3.2), `resource` excepted: `invalid_request` at
+  `/authorize` (the cannot-start page, with no redirect, for `client_id` or `redirect_uri`), and at `/token` `422`
+  naming the parameter it reads (`parameter` for any other), or `400 invalid_request` to an AI app. Before, the first
+  value was read.
+- **A browser left holding a replaced sign-in cookie, as when the answers of two sign-ins cross, still signs out.**
+  Such a cookie signs nobody in, but it is no longer cleared: `GET /logout` ends the shared session it names, a
+  sign-in of the same person carrying it joins that session, bringing along none of the ways proved before, and
+  another person's sign-in ends it.
+- **A sign-out the session store cannot carry out says so.** `GET /logout` answers `503`, with a page saying the
+  sign-out did not finish and a button to try again, and keeps the cookie. Before, it answered as signed out. A store
+  that fails between the steps of one sign-out can still leave an app session running to its own end.
+- **An AI app's `/revoke` the store cannot answer is `503`**, not `200`, and a proof whose replay check cannot be
+  answered is `503` at `/token` and `/revoke`, not `500`.
+- **A malformed organisation in a request no longer dates a person's only membership** as signed in; the request is
+  refused as before.
+- **A session store that cannot answer at the code exchange answers `503 err:upstream:unavailable`**, not the `401`
+  of a wrong code, also to an AI app. An unknown or used code is refused as before. The code may be spent when the
+  `503` is answered, so the person signs in again.
+- **Every refusal of `/token` is logged with its reason**, whatever the grant: one `info` line `a token request was
+  refused` with `reason`, `grant` and, for a registered client, `client`. A renewal keeps its line,
+  `a renewal was refused`, now with `grant` too; its `client` is written for any registered client, and a request
+  with a malformed secret field is now `request` rather than `client`. No answer changes.
+- **A store fault while a redeem records the app's session leaves nothing a sign-out misses.** The app's earlier
+  session ends only once the new one is recorded, and stays listed until it has ended. A redeem the store cannot
+  answer is `503`, and the earlier session goes on.
+- **A sign-in through the shared session dates the organisation it names.** The register is told it, so a sign-in
+  refused for another organisation no longer dates the person's only membership.
+- **The sign-in page draws Latvian and other extended Latin letters** in its own typeface, from a second font file,
+  `HankenGrotesk-Variable-LatinExt.woff2`.
+
+### Changed
+
+- **The request log no longer carries a request's query**, nor a referrer's, and a request the server refuses before
+  routing it is no longer written with its raw bytes (`go-platform-kit` v1.19.0). A search or alert that reads a query
+  from the request log finds nothing. Logs written before still hold what they held.
+- The README says that a client registered with membership is a first-party client, told the names of all of a
+  person's organisations: never register an outside application so.
+
 ## v0.16.0
 
 **Before you deploy:** an AI app's sign-in now makes and joins the browser's shared session, and is answered from one.

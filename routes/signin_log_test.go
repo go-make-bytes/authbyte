@@ -38,7 +38,7 @@ func logText(logs *observer.ObservedLogs) string {
 }
 
 // No line of a whole sign-in holds its state, challenge, provider code or the
-// assistant page's ticket; the names of the parameters stay.
+// assistant page's ticket: the request log names the path alone.
 func TestSignInValuesAreNotLogged(t *testing.T) {
 	d, logs := loggedApp(t)
 	tc := d.app.TestClient()
@@ -58,15 +58,26 @@ func TestSignInValuesAreNotLogged(t *testing.T) {
 	sent, err := url.Parse(picked.location)
 	qt.Assert(t, qt.IsNil(err))
 
+	// Neither a query nor a referrer's reaches the request log, on any path: a
+	// token request that wrongly carries one included.
+	resp, err := tc.Post("/token?client_secret=secret-in-a-query", []byte("grant_type=client_credentials"), tc.WithHost(testHost),
+		tc.WithHeader("Content-Type", "application/x-www-form-urlencoded"),
+		tc.WithHeader("Referer", "https://app.example/page?token=referrers-secret#part"))
+	qt.Assert(t, qt.IsNil(err))
+	fasthttp.ReleaseResponse(resp)
+
 	all := logText(logs)
-	for _, secret := range []string{state, ask.Get("code_challenge"), ticket, sent.Query().Get("code"), "the-providers-code"} {
-		qt.Check(t, qt.Not(qt.StringContains(all, secret)))
+	for _, secret := range []string{
+		state, ask.Get("code_challenge"), ticket, sent.Query().Get("code"), "the-providers-code",
+		"secret-in-a-query", "referrers-secret", "response_type=", "client_id=claude-code", "ticket=",
+	} {
+		qt.Check(t, qt.Not(qt.StringContains(all, secret)), qt.Commentf("%s", secret))
 	}
 
+	// The lines are there, with the path alone.
 	for _, kept := range []string{
-		"GET /authorize?", "state=[REDACTED]", "code_challenge=[REDACTED]", "code=[REDACTED]",
-		"POST /authorize/assistant?ticket=[REDACTED]",
-		"GET " + entraPath + "?code=[REDACTED]&state=[REDACTED]",
+		"GET /authorize HTTP/1.1", "POST /authorize/assistant HTTP/1.1", "GET " + entraPath + " HTTP/1.1",
+		"POST /token HTTP/1.1",
 	} {
 		qt.Check(t, qt.StringContains(all, kept))
 	}

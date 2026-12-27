@@ -44,10 +44,13 @@ func startTestApp(tb testing.TB, opts ...Option) (*App, error) {
 		tb.Setenv("EPARAKSTS_CLIENT_ID", "test-client")
 	}
 	tb.Setenv("BASE_URL", "http://localhost:8080")
-	// The sign-in limit counts in the application's cache, which tests reach
-	// lazily or not at all; a test of the limit itself names a live Valkey.
+	// The sign-in limits count in the application's cache, which tests reach
+	// lazily or not at all; a test of a limit itself names a live Valkey.
 	if os.Getenv("SIGN_IN_RATE_LIMIT") == "" {
 		tb.Setenv("SIGN_IN_RATE_LIMIT", "0")
+	}
+	if os.Getenv("SIGN_IN_QUIET_RATE_LIMIT") == "" {
+		tb.Setenv("SIGN_IN_QUIET_RATE_LIMIT", "0")
 	}
 	tb.Setenv("POSTGRES_DSN", "postgres://localhost:5432/authbyte_test?sslmode=disable")
 	// The service refuses an in-memory session store, so tests name a Valkey; it

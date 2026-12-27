@@ -256,8 +256,8 @@ func answeredCode(t *testing.T, tc *azugo.TestClient, client, redirectURI string
 // A redeem that lands while a sign-out ends the shared session does not outlive
 // the sign-out: it finds the shared session gone once it has recorded its app,
 // ends the session it made and is refused, with no token. A redeem whose app
-// cannot be recorded under the shared session is refused too, since no sign-out
-// would reach it.
+// cannot be recorded under the shared session is refused too, as unavailable,
+// since no sign-out would reach it.
 func TestARedeemDuringASignOutDoesNotOutliveIt(t *testing.T) {
 	var racing *racingStore
 	app, mem, _ := sharedApp(t, nil, func(a *authbytecore.App) {
@@ -289,7 +289,8 @@ func TestARedeemDuringASignOutDoesNotOutliveIt(t *testing.T) {
 	racing.putFails = true
 	racing.mu.Unlock()
 	status, body = newEdge(t, app).exchange(signIn{code: code, verifier: verifier}, "second-app", secondReturn)
-	qt.Check(t, qt.Equals(status, fasthttp.StatusUnauthorized), qt.Commentf("%s", body["_raw"]))
+	qt.Check(t, qt.Equals(status, fasthttp.StatusServiceUnavailable), qt.Commentf("%s", body["_raw"]))
+	qt.Check(t, qt.IsNil(body["access_token"]))
 	_, err = mem.LoadSession(context.Background(), racing.lastRecorded())
 	qt.Check(t, qt.ErrorIs(err, session.ErrNotFound))
 }

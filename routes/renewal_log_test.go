@@ -153,6 +153,6 @@ func TestARenewalWithTheProofStoreAwayIsLoggedAsTheStore(t *testing.T) {
 	d.core.SetReplay(downReplay{})
 	logs.TakeAll()
 	status, _ := app.edge.refresh(app.refresh, app.client)
-	qt.Check(t, qt.Equals(status, fasthttp.StatusInternalServerError))
+	qt.Check(t, qt.Equals(status, fasthttp.StatusServiceUnavailable))
 	qt.Check(t, qt.DeepEquals(refusals(logs), []string{reasonStore}))
 }

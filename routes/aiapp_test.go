@@ -153,6 +153,13 @@ type aiDeployment struct {
 func aiApp(t *testing.T, extra ...func(*authbytecore.App)) *aiDeployment {
 	t.Helper()
 
+	return aiAppOf(t, aiRegistry, extra...)
+}
+
+// aiAppOf is aiApp over a registry of the test's own.
+func aiAppOf(t *testing.T, registryDoc string, extra ...func(*authbytecore.App)) *aiDeployment {
+	t.Helper()
+
 	d := &aiDeployment{
 		lanes:  lanes{eparaksts: newStandIn(t, false), entra: newStandIn(t, true)},
 		mem:    sessiontest.NewMemory(),
@@ -165,7 +172,7 @@ func aiApp(t *testing.T, extra ...func(*authbytecore.App)) *aiDeployment {
 			},
 		},
 	}
-	t.Setenv("SERVICE_CLIENT_REGISTRY", aiRegistry)
+	t.Setenv("SERVICE_CLIENT_REGISTRY", registryDoc)
 	app := authbytecore.TestApp(t, authbytecore.WithUpstreams(d.lanes.entries(t)...))
 	app.SetSessionStore(d.mem)
 	app.SetReplay(replay.NewMemory())

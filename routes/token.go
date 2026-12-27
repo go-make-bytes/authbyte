@@ -120,6 +120,7 @@ func (r *router) userScopes(ctx *azugo.Context, sess *session.Session, clientID,
 	case len(memberships) == 0, chosen == nil && tenantHint != "":
 		// Login is not access: the person authenticated, but no membership —
 		// or none in the organisation they named — grants them anything here.
+		refusing(ctx, reasonMembership)
 		ctx.Error(pkerrors.NewProblem("err:membership:notMember",
 			pkerrors.WithStatus(fasthttp.StatusForbidden),
 			pkerrors.WithPublicDetail("this account has no membership here")))
@@ -256,6 +257,7 @@ func warnDroppedScopes(ctx *azugo.Context, tenant string, dropped int) {
 // An answer about another subject than the one asked about is also a security
 // event.
 func (r *router) registerUnavailable(ctx *azugo.Context, asked string, err error) (membershipOutcome, bool) {
+	refusing(ctx, reasonRegister)
 	ctx.Log().Warn("membership resolve failed — refusing token issue: " + err.Error())
 	if errors.Is(err, rolebyte.ErrAnswerForAnotherSubject) {
 		r.Audit().SignInAnsweredForAnother(ctx, asked)
@@ -266,17 +268,22 @@ func (r *router) registerUnavailable(ctx *azugo.Context, asked string, err error
 	return membershipOutcome{}, false
 }
 
+// noCompany is a well-formed organisation id that no organisation has. The
+// register dates a sign-in in the organisation it is told of, or in a person's
+// only one when told of none: naming this one dates nothing.
+const noCompany = "00000000000000000000000000"
+
 // registerCompany is the organisation the register is told a token is being
-// issued for: the name given when it has the shape of an organisation id, and
-// none otherwise. A name of any other shape matches no membership anyway, so the
-// register is asked as for no organisation (it would refuse the name) and
-// chooseMembership still compares the name as given.
+// issued for: the one named, or none where none is. A name of another shape
+// than an organisation id matches no membership and the register would refuse
+// it, so noCompany stands for it; chooseMembership still compares the name as
+// given.
 func registerCompany(named string) string {
-	if personIDPattern.MatchString(named) {
+	if named == "" || personIDPattern.MatchString(named) {
 		return named
 	}
 
-	return ""
+	return noCompany
 }
 
 // chooseMembership picks the membership a token is minted for: the named one
@@ -345,8 +352,16 @@ func (r *router) token(ctx *azugo.Context) {
 	noStore(ctx)
 
 	grant, err := ctx.Form.String("grant_type")
+	defer r.logRefusedToken(ctx, grant)
 	if err != nil {
 		ctx.Error(err)
+
+		return
+	}
+
+	// Checked before anything the request names is used.
+	if name, twice := formParams(ctx).repeated(); twice {
+		r.refuseRepeated(ctx, name)
 
 		return
 	}
@@ -370,17 +385,6 @@ func (r *router) token(ctx *azugo.Context) {
 		}
 	}
 
-	if grant == "refresh_token" {
-		// The client id is read here for the log line alone.
-		id, _ := ctx.Form.StringOptional("client_id")
-		defer func() {
-			if id == nil {
-				id = new(string)
-			}
-			r.logRefusedRenewal(ctx, *id)
-		}()
-	}
-
 	// Every other issuance hop is DPoP-bound; the proof carries no access token.
 	thumbprint, ok := r.verifyEndpointDPoP(ctx, "")
 	if !ok {
@@ -402,8 +406,34 @@ func (r *router) token(ctx *azugo.Context) {
 	case grantTokenExchange:
 		r.grantTokenExchange(ctx, thumbprint)
 	default:
+		refusing(ctx, reasonGrantType)
 		ctx.Error(azugo.ParamInvalidError{Name: "grant_type", Tag: "oneof=authorization_code client_credentials refresh_token " + grantTokenExchange})
 	}
+}
+
+// tokenParams are the parameters the token endpoint reads.
+var tokenParams = []string{
+	"grant_type", "client_id", "client_secret", "code", "code_verifier", "redirect_uri", "refresh_token",
+	"audience", "scope", "tenant", "subject_token", "subject_token_type",
+}
+
+// refuseRepeated answers a token request that gives the parameter name more
+// than once, in the words its client reads: an AI app is told invalid_request.
+func (r *router) refuseRepeated(ctx *azugo.Context, name string) {
+	refusing(ctx, reasonRequest)
+	if id, err := ctx.Form.StringOptional("client_id"); err == nil && id != nil {
+		if _, ok := r.Registry().AIApp(*id); ok {
+			oauthError(ctx, fasthttp.StatusBadRequest, "invalid_request")
+
+			return
+		}
+	}
+	// Any other name is the caller's own text, of any size: it is neither
+	// answered back nor logged.
+	if !slices.Contains(tokenParams, name) {
+		name = "parameter"
+	}
+	ctx.Error(azugo.ParamInvalidError{Name: name, Tag: "once"})
 }
 
 // grantAuthorizationCode exchanges an application authorization code (+ PKCE
@@ -444,14 +474,20 @@ func (r *router) grantAuthorizationCode(ctx *azugo.Context, thumbprint string) {
 		return
 	}
 
+	// A store that cannot answer is 503, as at a renewal: it says nothing about
+	// the code. The code may or may not have been taken by then, so a second try
+	// is answered as for any code: with its token, or 401. The answer is the same
+	// whether the code exists or not.
 	appCode, err := r.Session().ConsumeAppCode(ctx, code)
 	if err != nil {
-		ctx.Error(corehttp.UnauthorizedError{})
+		refusing(ctx, lookupReason(err, reasonUnknownCode))
+		storeRefusal(ctx, err)
 
 		return
 	}
 
-	// The code is spent. A redeem refused from here on ends the session made for
+	// The code is spent, whatever is answered from here on: a 503 below means
+	// signing in again, not presenting this code again. A redeem refused from here on ends the session made for
 	// it, and leaves the app's earlier session recorded and working.
 	redeemedOK := false
 	defer func() {
@@ -462,13 +498,21 @@ func (r *router) grantAuthorizationCode(ctx *azugo.Context, thumbprint string) {
 
 	// Echo-check: client_id and redirect_uri must match what was registered at
 	// authorization time ([RFC 6749 §4.1.3]).
-	if appCode.ClientID != clientID || appCode.RedirectURI != redirectURI {
+	if appCode.ClientID != clientID {
+		refusing(ctx, reasonOtherClient)
+		ctx.Error(corehttp.UnauthorizedError{})
+
+		return
+	}
+	if appCode.RedirectURI != redirectURI {
+		refusing(ctx, reasonRedirect)
 		ctx.Error(corehttp.UnauthorizedError{})
 
 		return
 	}
 
 	if !verifyPKCE(verifier, appCode.CodeChallenge, appCode.CodeChallengeMethod) {
+		refusing(ctx, reasonVerifier)
 		ctx.Error(corehttp.UnauthorizedError{})
 
 		return
@@ -476,7 +520,8 @@ func (r *router) grantAuthorizationCode(ctx *azugo.Context, thumbprint string) {
 
 	sess, err := r.Session().LoadSession(ctx, appCode.SessionID)
 	if err != nil {
-		ctx.Error(corehttp.UnauthorizedError{})
+		refusing(ctx, lookupReason(err, reasonSessionEnded))
+		storeRefusal(ctx, err)
 
 		return
 	}
@@ -503,12 +548,14 @@ func (r *router) grantAuthorizationCode(ctx *azugo.Context, thumbprint string) {
 		SessionID: appCode.SessionID,
 		ClientID:  clientID,
 	}, sess.ExpiresAt); err != nil {
+		refusing(ctx, lookupReason(err, reasonSessionEnded))
 		storeRefusal(ctx, err)
 
 		return
 	}
 
 	if err := r.Session().ReplaceSession(ctx, appCode.SessionID, sess); err != nil {
+		refusing(ctx, lookupReason(err, reasonSessionEnded))
 		storeRefusal(ctx, err)
 
 		return
@@ -556,11 +603,15 @@ func (r *router) grantAuthorizationCode(ctx *azugo.Context, thumbprint string) {
 
 	// The session replaces the app's earlier one under the browser's shared
 	// session only now that its code is redeemed. A shared session a sign-out
-	// ended meanwhile, or one that cannot be written, refuses the redeem.
-	if sess.Shared != "" && !r.recordRedeemed(ctx, sess.Shared, clientID, appCode.SessionID) {
-		ctx.Error(corehttp.UnauthorizedError{})
+	// ended meanwhile refuses the redeem, and so does a store that cannot say or
+	// cannot write, as unavailable.
+	if sess.Shared != "" {
+		if err := r.recordRedeemed(ctx, sess.Shared, clientID, appCode.SessionID); err != nil {
+			refusing(ctx, lookupReason(err, reasonSessionEnded))
+			storeRefusal(ctx, err)
 
-		return
+			return
+		}
 	}
 	redeemedOK = true
 
@@ -621,6 +672,7 @@ func (r *router) grantClientCredentials(ctx *azugo.Context, thumbprint string) {
 		return
 	}
 	if !presented {
+		refusing(ctx, reasonClient)
 		ctx.Error(corehttp.UnauthorizedError{})
 
 		return
@@ -658,6 +710,7 @@ func (r *router) grantClientCredentials(ctx *azugo.Context, thumbprint string) {
 	}
 
 	if _, err := r.Registry().Authenticate(clientID, secret); err != nil {
+		refusing(ctx, reasonClient)
 		ctx.Error(corehttp.UnauthorizedError{})
 
 		return
@@ -665,6 +718,7 @@ func (r *router) grantClientCredentials(ctx *azugo.Context, thumbprint string) {
 
 	scopes, err := r.Registry().AllowedScopes(clientID, audience, requested)
 	if err != nil {
+		refusing(ctx, reasonNotGranted)
 		if errors.Is(err, registry.ErrGrantDenied) {
 			ctx.Error(corehttp.ForbiddenError{})
 
@@ -713,6 +767,7 @@ func (r *router) serviceAccountScopes(ctx *azugo.Context, clientID, tenant, audi
 	resolver := r.ScopeResolver()
 	if resolver == nil {
 		// No register, no members: a tenant-named token cannot exist here.
+		refusing(ctx, reasonMembership)
 		err := pkerrors.NewProblem("err:membership:notMember",
 			pkerrors.WithStatus(fasthttp.StatusForbidden),
 			pkerrors.WithPublicDetail("this deployment has no membership register"))
@@ -725,6 +780,7 @@ func (r *router) serviceAccountScopes(ctx *azugo.Context, clientID, tenant, audi
 	// it authenticated with and carries as its token subject.
 	memberships, err := resolver.Memberships(ctx, clientID, registerCompany(tenant))
 	if err != nil {
+		refusing(ctx, reasonRegister)
 		ctx.Log().Warn("membership resolve failed — refusing token issue: " + err.Error())
 		if errors.Is(err, rolebyte.ErrAnswerForAnotherSubject) {
 			r.Audit().SignInAnsweredForAnother(ctx, clientID)
@@ -737,6 +793,7 @@ func (r *router) serviceAccountScopes(ctx *azugo.Context, clientID, tenant, audi
 
 	chosen, _ := chooseMembership(memberships, tenant)
 	if chosen == nil {
+		refusing(ctx, reasonMembership)
 		err := pkerrors.NewProblem("err:membership:notMember",
 			pkerrors.WithStatus(fasthttp.StatusForbidden),
 			pkerrors.WithPublicDetail("this account is not a member of that organisation"))
@@ -751,6 +808,7 @@ func (r *router) serviceAccountScopes(ctx *azugo.Context, clientID, tenant, audi
 	scopes := intersectScopes(allowed, granted)
 	if len(scopes) == 0 {
 		// A member, but with no role toward this audience: nothing to mint.
+		refusing(ctx, reasonNoRole)
 		r.Audit().NoRoleForAudience(ctx, clientID, chosen.TenantID, audience)
 		err := pkerrors.NewProblem("err:membership:noRoleForAudience",
 			pkerrors.WithStatus(fasthttp.StatusForbidden),
@@ -769,7 +827,6 @@ func (r *router) serviceAccountScopes(ctx *azugo.Context, clientID, tenant, audi
 func (r *router) grantRefreshToken(ctx *azugo.Context, thumbprint string) {
 	refresh, err := ctx.Form.String("refresh_token")
 	if err != nil {
-		refusing(ctx, reasonRequest)
 		ctx.Error(err)
 
 		return
@@ -777,7 +834,6 @@ func (r *router) grantRefreshToken(ctx *azugo.Context, thumbprint string) {
 
 	clientID, err := ctx.Form.String("client_id")
 	if err != nil {
-		refusing(ctx, reasonRequest)
 		ctx.Error(err)
 
 		return
@@ -785,8 +841,6 @@ func (r *router) grantRefreshToken(ctx *azugo.Context, thumbprint string) {
 
 	signIn, ok := r.authenticateSignIn(ctx, clientID)
 	if !ok {
-		refusing(ctx, reasonClient)
-
 		return
 	}
 
@@ -800,13 +854,6 @@ func (r *router) grantRefreshToken(ctx *azugo.Context, thumbprint string) {
 	// (the leaver guarantee rides short sessions).
 	outcome, ok := r.userScopes(ctx, sess, sess.ClientID, sess.Tenant, atRefresh)
 	if !ok {
-		// The register could not answer, or holds no membership that allows it.
-		if ctx.Response().StatusCode() == fasthttp.StatusBadGateway {
-			refusing(ctx, reasonRegister)
-		} else {
-			refusing(ctx, reasonMembership)
-		}
-
 		return
 	}
 
@@ -871,6 +918,7 @@ func (r *router) grantTokenExchange(ctx *azugo.Context, thumbprint string) {
 		return
 	}
 	if !presented {
+		refusing(ctx, reasonClient)
 		ctx.Error(corehttp.UnauthorizedError{})
 
 		return
@@ -919,6 +967,7 @@ func (r *router) grantTokenExchange(ctx *azugo.Context, thumbprint string) {
 
 	// Authenticate the requesting (delegating) client.
 	if _, err := r.Registry().Authenticate(clientID, secret); err != nil {
+		refusing(ctx, reasonClient)
 		ctx.Error(corehttp.UnauthorizedError{})
 
 		return
@@ -928,6 +977,7 @@ func (r *router) grantTokenExchange(ctx *azugo.Context, thumbprint string) {
 	// valid; its subject names the user being acted for.
 	subject, connection, err := r.Issuer().ParseSubjectToken(subjectToken)
 	if err != nil {
+		refusing(ctx, reasonSubjectToken)
 		ctx.Error(corehttp.UnauthorizedError{})
 
 		return
@@ -940,6 +990,7 @@ func (r *router) grantTokenExchange(ctx *azugo.Context, thumbprint string) {
 	// as itself (no tenant) cannot be impersonated: "service acts as itself"
 	// stays distinct from "someone acts for a service account".
 	if !mayBeActedFor(subject) {
+		refusing(ctx, reasonDelegation)
 		r.Audit().DelegationRefused(ctx, clientID, subject.Subject, "a platform service acting as itself cannot be acted for")
 		ctx.Error(corehttp.ForbiddenError{})
 
@@ -951,6 +1002,7 @@ func (r *router) grantTokenExchange(ctx *azugo.Context, thumbprint string) {
 	// cannot be exchanged by another product's edge, nor a token delegated to one
 	// service by a different one.
 	if !r.Registry().MayActFrom(clientID, subject.Audience) {
+		refusing(ctx, reasonDelegation)
 		r.Audit().DelegationRefused(ctx, clientID, subject.Subject, "the subject token was issued for an audience this client does not act from")
 		ctx.Error(corehttp.ForbiddenError{})
 
@@ -975,6 +1027,7 @@ func (r *router) grantTokenExchange(ctx *azugo.Context, thumbprint string) {
 	scopes, left, err := r.Registry().ExchangeScopes(clientID, audience, requested)
 	warnLeftOutScopes(ctx, clientID, audience, left)
 	if err != nil {
+		refusing(ctx, reasonNotGranted)
 		if errors.Is(err, registry.ErrGrantDenied) {
 			ctx.Error(corehttp.ForbiddenError{})
 

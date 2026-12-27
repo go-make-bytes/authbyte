@@ -524,16 +524,22 @@ func TestACookieThatNamesNothingIsCleared(t *testing.T) {
 	id, _, _ := strings.Cut(good, ".")
 
 	for name, value := range map[string]string{
-		"no dot":         strings.ReplaceAll(good, ".", ""),
-		"short":          good[:20],
-		"unknown id":     randomToken(sharedIDBytes) + "." + randomToken(sharedSecretBytes),
-		"another secret": id + "." + randomToken(sharedSecretBytes),
+		"no dot":     strings.ReplaceAll(good, ".", ""),
+		"short":      good[:20],
+		"unknown id": randomToken(sharedIDBytes) + "." + randomToken(sharedSecretBytes),
 	} {
 		tc := app.TestClient()
 		a := authorizeIn(t, tc, "second-app", secondReturn, nil, tc.WithCookie(sharedCookie, value))
 		qt.Check(t, qt.Equals(codeAt(t, a, secondReturn), ""), qt.Commentf("%s", name))
 		qt.Check(t, qt.IsTrue(clears(a.cookies, sharedCookie)), qt.Commentf("%s: %v", name, a.cookies))
 	}
+
+	// A replaced or wrong secret for a live session is not answered and not
+	// cleared: the cookie still names the session to sign out.
+	other := app.TestClient()
+	wrong := authorizeIn(t, other, "second-app", secondReturn, nil, other.WithCookie(sharedCookie, id+"."+randomToken(sharedSecretBytes)))
+	qt.Check(t, qt.Equals(codeAt(t, wrong, secondReturn), ""))
+	qt.Check(t, qt.IsFalse(clears(wrong.cookies, sharedCookie)), qt.Commentf("%v", wrong.cookies))
 
 	// 25: past its end.
 	clock = func() time.Time { return time.Now().Add(2 * time.Hour) }

@@ -12,7 +12,8 @@ import (
 //
 // The browser holds its id and a secret; the record keeps only the secret's
 // hash, which is replaced at every sign-in, so a value the browser held before a
-// sign-in names nothing after it.
+// sign-in signs nobody in after it. It still names the session, so that the
+// browser's sign-out ends it and the same person's next sign-in joins it.
 type Shared struct {
 	SecretHash string `json:"secret_hash"`
 

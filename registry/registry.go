@@ -137,6 +137,9 @@ type SignInClient struct {
 	// a token), false for a public portal that admits whoever can authenticate
 	// (its people are minted BaselineScopes and never consulted in the register).
 	// Unset means "required whenever a register is wired" — the safe default.
+	// A client with membership is a first-party one: it is told the id and name of
+	// every organisation a person belongs to, so an outside application is never
+	// registered so.
 	MembershipRequired *bool `yaml:"membership_required"`
 	// BaselineScopes are what a person signing in through this client is minted
 	// when no membership is consulted.
@@ -513,6 +516,10 @@ func checkLoopbackOrHTTPS(raw string) error {
 	}
 }
 
+// IsLoopback reports whether host, a URL's host name without its port, is this
+// machine: localhost or a loopback address.
+func IsLoopback(host string) bool { return isLoopback(host) }
+
 // isLoopback reports whether host names this machine: localhost, or a loopback
 // address.
 func isLoopback(host string) bool {
@@ -771,6 +778,16 @@ func (r *Registry) BaselinesNeverMinted(registerWired bool) []string {
 	}
 
 	return out
+}
+
+// Registered reports whether clientID is an enabled client of either section.
+func (r *Registry) Registered(clientID string) bool {
+	if c, ok := r.clients[clientID]; ok && c.Enabled {
+		return true
+	}
+	_, ok := r.SignInClient(clientID)
+
+	return ok
 }
 
 // SignInClient returns the enabled sign-in client clientID.

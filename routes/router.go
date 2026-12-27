@@ -46,7 +46,8 @@ func Init(a *authbytecore.App) error {
 
 	// User login (Authorization Code + PKCE + DPoP). A request that names no way
 	// is shown this service's sign-in page, whose choice comes back to
-	// /authorize/choice; both are limited per client address. The authorization
+	// /authorize/choice; both are limited per client address, the quiet asks
+	// (prompt=none) under a limit of their own. The authorization
 	// endpoint takes a GET and a form POST alike [OIDC Core §3.1.2.1].
 	if file := a.Config().SignInOperatorMarkFile; file != "" {
 		mark, err := os.ReadFile(file)
@@ -56,8 +57,9 @@ func Init(a *authbytecore.App) error {
 		r.operatorMark = mark
 	}
 	limited := signInLimit(a.Config().SignInRate())
-	a.Get("/authorize", limited(r.authorize))
-	a.Post("/authorize", limited(r.authorize))
+	authorize := r.limitAuthorize(a.Config().SignInQuietRate(), limited(r.authorize))
+	a.Get("/authorize", authorize)
+	a.Post("/authorize", authorize)
 	a.Post("/authorize/choice", limited(r.choose))
 	// An AI app's sign-in ends with the person's choice of assistant, counted
 	// like the choice of way.

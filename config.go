@@ -225,6 +225,9 @@ type Configuration struct {
 	// SignInRateWindow; 0 turns the limit off.
 	SignInRateLimit  int           `mapstructure:"sign_in_rate_limit" validate:"gte=0"`
 	SignInRateWindow time.Duration `mapstructure:"sign_in_rate_window" validate:"gt=0"`
+	// SignInQuietRateLimit is the same for the quiet asks (prompt=none), which
+	// every single sign-on application sends by itself and which count apart.
+	SignInQuietRateLimit int `mapstructure:"sign_in_quiet_rate_limit" validate:"gte=0"`
 
 	// Development conveniences (off by default).
 	//
@@ -236,6 +239,17 @@ type Configuration struct {
 	// providers (WithUpstreams): the upstream settings are then not read, so
 	// their one-family rule does not apply.
 	upstreamsGiven bool
+}
+
+// SignInQuietRate is the limit on the quiet asks (prompt=none), per client
+// address, in azugo's terms.
+func (c *Configuration) SignInQuietRate() *azugoconfig.RateLimit {
+	return &azugoconfig.RateLimit{
+		Enabled:  c.SignInQuietRateLimit > 0,
+		Strategy: "fixed-window",
+		Limit:    c.SignInQuietRateLimit,
+		Window:   c.SignInRateWindow,
+	}
 }
 
 // SignInRate is the sign-in routes' limit, per client address, in azugo's terms.
@@ -287,6 +301,9 @@ func (c *Configuration) Bind(_ string, v *viper.Viper) {
 	v.SetDefault("eparaksts_acr_legacy_eid", "urn:eparaksts:authentication:flow:sc_plugin")
 	v.SetDefault("eparaksts_logout_idp", upstream.EParakstsDefaultLogoutIDP)
 	v.SetDefault("sign_in_rate_limit", 60)
+	// An office of fifty people behind one address, each with four applications
+	// opened within a minute, sends two hundred quiet asks.
+	v.SetDefault("sign_in_quiet_rate_limit", 300)
 	v.SetDefault("sign_in_rate_window", time.Minute)
 
 	// Audit (GDPR-audit) defaults; AccessAuditURL stays empty (feature off) until set.
@@ -336,6 +353,7 @@ func (c *Configuration) Bind(_ string, v *viper.Viper) {
 	_ = v.BindEnv("sign_in_operator_name", "SIGN_IN_OPERATOR_NAME")
 	_ = v.BindEnv("sign_in_operator_mark_file", "SIGN_IN_OPERATOR_MARK_FILE")
 	_ = v.BindEnv("sign_in_rate_limit", "SIGN_IN_RATE_LIMIT")
+	_ = v.BindEnv("sign_in_quiet_rate_limit", "SIGN_IN_QUIET_RATE_LIMIT")
 	_ = v.BindEnv("sign_in_rate_window", "SIGN_IN_RATE_WINDOW")
 	_ = v.BindEnv("eparaksts_authority_url", "EPARAKSTS_AUTHORITY_URL")
 	_ = v.BindEnv("eparaksts_client_id", "EPARAKSTS_CLIENT_ID")

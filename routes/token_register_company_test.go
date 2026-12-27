@@ -32,7 +32,8 @@ func TestASignInTellsTheRegisterTheOrganisationItNames(t *testing.T) {
 
 // An organisation named in the request that is not an organisation id is never
 // passed to the register, which would refuse it: the answer is the one a name no
-// membership matches always got, and the register is called with no company. The
+// membership matches always got, and the register is told of an organisation
+// nobody holds, so it dates nothing. The
 // same holds for a service account's request.
 func TestANameThatIsNotAnOrganisationIdIsNotPassedToTheRegister(t *testing.T) {
 	two := []rolebyte.Membership{named(orgA, "Alpha Ltd", "a:a"), named(orgB, "Beta Ltd", "b:b")}
@@ -46,7 +47,7 @@ func TestANameThatIsNotAnOrganisationIdIsNotPassedToTheRegister(t *testing.T) {
 		qt.Check(t, qt.Equals(status, fasthttp.StatusForbidden), qt.Commentf("%s", body["_raw"]))
 		qt.Check(t, qt.StringContains(body["_raw"].(string), "err:membership:notMember"))
 		qt.Check(t, qt.Equals(fake.asked, "sub:"+testPersonSub(5)), qt.Commentf("the register was asked"))
-		qt.Check(t, qt.Equals(fake.askedTenant, ""))
+		qt.Check(t, qt.Equals(fake.askedTenant, noCompany))
 	})
 
 	t.Run("service account", func(t *testing.T) {
@@ -57,7 +58,7 @@ func TestANameThatIsNotAnOrganisationIdIsNotPassedToTheRegister(t *testing.T) {
 		qt.Check(t, qt.Equals(status, fasthttp.StatusForbidden), qt.Commentf("%s", body))
 		qt.Check(t, qt.StringContains(body, "err:membership:notMember"))
 		qt.Check(t, qt.Equals(fake.asked, "svc:acme-dms"), qt.Commentf("the register was asked"))
-		qt.Check(t, qt.Equals(fake.askedTenant, ""))
+		qt.Check(t, qt.Equals(fake.askedTenant, noCompany))
 	})
 }
 

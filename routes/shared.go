@@ -62,9 +62,35 @@ func (r *router) browserShared(ctx *azugo.Context) (string, *session.Shared) {
 // readShared is browserShared for a caller that must tell the two apart: the
 // error is the store's, when it could not say whether there is one.
 func (r *router) readShared(ctx *azugo.Context) (string, *session.Shared, error) {
+	id, sh, current, err := r.cookieShared(ctx)
+	if sh == nil {
+		return "", nil, err
+	}
+	if sh.Expired(clock()) {
+		clearCookie(ctx, sharedCookie)
+
+		return "", nil, nil
+	}
+	// A replaced secret signs nobody in, and its cookie stays: the browser's
+	// sign-out still has to name the session.
+	if !current {
+		return "", nil, nil
+	}
+
+	return id, sh, nil
+}
+
+// cookieShared is the shared session the browser's cookie names by its id,
+// whatever secret the cookie holds, and whether that secret is the current one.
+// Only the current secret signs anybody in (readShared). A cookie holding a
+// replaced one, as a browser is left with when the answers of two sign-ins cross,
+// still names the session to be ended: by the browser's sign-out, or by another
+// person's sign-in. A sign-in of the same person joins it, without the ways
+// proved before (joinShared).
+func (r *router) cookieShared(ctx *azugo.Context) (string, *session.Shared, bool, error) {
 	v := readCookie(ctx, sharedCookie)
 	if v == "" {
-		return "", nil, nil
+		return "", nil, false, nil
 	}
 
 	id, secret, ok := strings.Cut(v, ".")
@@ -72,7 +98,7 @@ func (r *router) readShared(ctx *azugo.Context) (string, *session.Shared, error)
 		len(secret) != base64.RawURLEncoding.EncodedLen(sharedSecretBytes) {
 		clearCookie(ctx, sharedCookie)
 
-		return "", nil, nil
+		return "", nil, false, nil
 	}
 
 	sh, err := r.Session().LoadShared(ctx, id)
@@ -80,19 +106,15 @@ func (r *router) readShared(ctx *azugo.Context) (string, *session.Shared, error)
 		if errors.Is(err, session.ErrNotFound) {
 			clearCookie(ctx, sharedCookie)
 
-			return "", nil, nil
+			return "", nil, false, nil
 		}
 		ctx.Log().Warn("the shared session could not be read", zap.Error(err))
 
-		return "", nil, err
+		return "", nil, false, err
 	}
-	if subtle.ConstantTimeCompare([]byte(sharedSecretHash(secret)), []byte(sh.SecretHash)) != 1 || sh.Expired(clock()) {
-		clearCookie(ctx, sharedCookie)
+	current := subtle.ConstantTimeCompare([]byte(sharedSecretHash(secret)), []byte(sh.SecretHash)) == 1
 
-		return "", nil, nil
-	}
-
-	return id, sh, nil
+	return id, sh, current, nil
 }
 
 // sharedWay is the way of sh that may answer req with no sign-in, or nil and why
@@ -139,9 +161,12 @@ func (r *router) sharedWay(ctx *azugo.Context, req *authorizeRequest, sh *sessio
 	}
 
 	// A person the token issue would refuse for want of a membership is not
-	// answered silently: they get the page, and so a way to choose another.
+	// answered silently: they get the page, and so a way to choose another. The
+	// register dates the membership it is asked for, so it is told the
+	// organisation the request names: with none named it would date a person's
+	// only one, though the token issue may refuse the one they asked for.
 	if resolver := r.ScopeResolver(); resolver != nil && r.Registry().MembershipRequired(req.clientID, true) {
-		ms, err := resolver.Memberships(ctx, rolebyte.PersonKey(sh.Subject), "")
+		ms, err := resolver.Memberships(ctx, rolebyte.PersonKey(sh.Subject), registerCompany(req.tenant))
 		if err != nil {
 			return nil, refusedRegister
 		}
@@ -271,9 +296,23 @@ func (r *router) joinShared(ctx *azugo.Context, sess *session.Session) (string, 
 	}
 	secret := randomToken(sharedSecretBytes)
 
-	id, sh := r.browserShared(ctx)
-	if sh != nil && sh.Subject == sess.Subject {
+	// The session the cookie names, whatever secret it holds: a sign-in of its
+	// person joins it, since it left the browser before the answer of the sign-in
+	// that replaced the secret arrived, and gets the current one.
+	id, sh, current, _ := r.cookieShared(ctx)
+	switch {
+	case sh == nil:
+	case sh.Subject != sess.Subject:
+		// A failure is logged there; the sign-in of the new person goes on.
+		_ = r.endShared(ctx, id, sh.Subject, endedAnotherPerson)
+	case !sh.Expired(now):
 		sh.SecretHash = sharedSecretHash(secret)
+		if !current {
+			// Only the current secret vouches for the ways proved before. With a
+			// replaced one the way proved now stands alone, or an old cookie and a
+			// weaker sign-in would together answer as the stronger one.
+			sh.Ways = nil
+		}
 		sh.Keep(way)
 		r.keepPerson(sh, sess)
 		err := r.Session().ReplaceShared(ctx, id, sh)
@@ -287,8 +326,6 @@ func (r *router) joinShared(ctx *azugo.Context, sess *session.Session) (string, 
 			return id, sh.Ways[len(sh.Ways)-1].Ends, nil
 		}
 		// Ended while this sign-in completed: a new one below.
-	} else if sh != nil {
-		r.endShared(ctx, id, sh.Subject, endedAnotherPerson)
 	}
 
 	id = randomToken(sharedIDBytes)
@@ -316,38 +353,42 @@ func (r *router) keepPerson(sh *session.Shared, sess *session.Session) {
 	sh.DirectoryGuest = sess.DirectoryGuest
 }
 
-// addSharedApp records sid as client's app session under the shared session id,
-// and ends the session that client had there before: the app replaced its own
-// session with this one. It is called when the app redeems the code of sid, never
-// at the code's issue, so a sign-in the app is refused leaves its earlier session
-// working. It answers whether sid was recorded, and so whether a sign-out reaches
-// it.
-func (r *router) addSharedApp(ctx *azugo.Context, id string, until time.Time, client, sid string) bool {
-	previous, err := r.Session().PutSharedApp(ctx, id, client, sid, until)
-	if err != nil {
-		ctx.Log().Warn("an app session could not be recorded under its shared session", zap.Error(err))
-
-		return false
-	}
-	if previous != "" && previous != sid {
-		r.endAppSession(ctx, previous)
-	}
-
-	return true
-}
-
 // recordRedeemed records the app session sid, whose code was just redeemed,
-// under the shared session it belongs to, and ends the app's earlier session
-// there. It answers false when the shared session is gone or the record cannot be
-// written, and the redeem is then refused: a session no sign-out reaches must not
-// stay live.
-func (r *router) recordRedeemed(ctx *azugo.Context, shared, client, sid string) bool {
+// under the shared session it belongs to, and ends the session that client had
+// there before: the app replaced its own session with this one. It is called when
+// the app redeems the code of sid, never at the code's issue, so a sign-in the app
+// is refused leaves its earlier session working.
+//
+// The error is session.ErrNotFound when the shared session is gone, and the
+// store's when it could not say or could not write. Either way the redeem is
+// refused, since a session no sign-out reaches must not stay live. The earlier
+// session is ended only once the new one is recorded and the shared session is
+// seen to be still there; until it has ended it stays listed, so a sign-out
+// reaches it whatever fails on the way.
+func (r *router) recordRedeemed(ctx *azugo.Context, shared, client, sid string) error {
 	sh, err := r.Session().LoadShared(ctx, shared)
 	if err != nil {
-		return false
+		return err
+	}
+	previous, err := r.Session().PutSharedApp(ctx, shared, client, sid, sh.ExpiresAt)
+	if err != nil {
+		return err
+	}
+	// Read again: a sign-out that took the list before the record was written has
+	// not ended sid.
+	if _, err := r.Session().LoadShared(ctx, shared); err != nil {
+		return err
+	}
+	if previous == "" || previous == sid {
+		return nil
+	}
+	if r.endAppSession(ctx, previous) {
+		if err := r.Session().SharedAppEnded(ctx, shared, previous); err != nil {
+			ctx.Log().Warn("an ended app session stays listed under its shared session", zap.Error(err))
+		}
 	}
 
-	return r.addSharedApp(ctx, shared, sh.ExpiresAt, client, sid) && r.sharedLive(ctx, shared)
+	return nil
 }
 
 // sharedLive reports whether the shared session id is still there; a store that
@@ -361,30 +402,34 @@ func (r *router) sharedLive(ctx *azugo.Context, id string) bool {
 // endShared ends the shared session id of subject and every app session signed
 // in under it, with their refresh grants, so no app renews from this moment. Of
 // two ends at once, the one that took the list ends the sessions and records the
-// end, with how many it ended; one already gone ends nothing.
-func (r *router) endShared(ctx *azugo.Context, id, subject, reason string) {
+// end, with how many it ended; one already gone ends nothing. The error is the
+// store's, when the session could not be ended.
+func (r *router) endShared(ctx *azugo.Context, id, subject, reason string) error {
 	if id == "" {
-		return
+		return nil
 	}
 
 	apps, err := r.Session().EndShared(ctx, id)
 	if err != nil {
-		if !errors.Is(err, session.ErrNotFound) {
-			ctx.Log().Warn("a shared session, or the app sessions under it, could not be ended", zap.Error(err))
+		if errors.Is(err, session.ErrNotFound) {
+			return nil
 		}
+		ctx.Log().Warn("a shared session, or the app sessions under it, could not be ended", zap.Error(err))
 
-		return
+		return err
 	}
 	for _, sid := range apps {
 		r.endAppSession(ctx, sid)
 	}
 
 	r.Audit().SharedSessionEnded(ctx, subject, reason, len(apps))
+
+	return nil
 }
 
 // endAppSession ends one app session and its refresh grant: the app's next
-// refresh is refused.
-func (r *router) endAppSession(ctx *azugo.Context, sid string) {
+// refresh is refused. It answers whether the session is known to have ended.
+func (r *router) endAppSession(ctx *azugo.Context, sid string) bool {
 	sess, err := r.Session().LoadSession(ctx, sid)
 	if err == nil && sess.RefreshKey != "" {
 		if err := r.Session().DeleteRefresh(ctx, sess.RefreshKey); err != nil {
@@ -393,5 +438,9 @@ func (r *router) endAppSession(ctx *azugo.Context, sid string) {
 	}
 	if err := r.Session().DeleteSession(ctx, sid); err != nil {
 		ctx.Log().Warn("an app session could not be ended", zap.Error(err))
+
+		return false
 	}
+
+	return true
 }

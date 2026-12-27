@@ -4,9 +4,11 @@ import (
 	"errors"
 
 	"github.com/gmb-lib/go-authbyte/dpop"
+	pkerrors "github.com/gmb-lib/go-platform-kit/errors"
 
 	"azugo.io/azugo"
 	corehttp "azugo.io/core/http"
+	"github.com/valyala/fasthttp"
 )
 
 // Inbound/outbound DPoP header names.
@@ -19,7 +21,8 @@ const (
 // verifyEndpointDPoP verifies the inbound DPoP proof for an Identity/Auth
 // issuance endpoint, applying the server-nonce challenge (required from day
 // one) and jti replay protection. It returns the proof key thumbprint. When
-// ok is false a 401 (challenge or failure) has already been written and the
+// ok is false the answer (a 401 challenge or failure, or a 503 where the proof
+// could not be checked for reuse) has already been written and the
 // handler must return immediately.
 //
 // accessToken is "" for issuance hops (no access token is presented yet).
@@ -54,8 +57,11 @@ func (r *router) verifyEndpointDPoP(ctx *azugo.Context, accessToken string) (thu
 
 	first, err := r.Replay().CheckAndSet(ctx, res.JTI, cfg.DPoPProofMaxAge+cfg.TokenClockSkewLeeway)
 	if err != nil {
+		// The proof cannot be checked for reuse: refused, as an outage.
 		refusing(ctx, reasonStore)
-		ctx.Error(err)
+		ctx.Log().Warn("proof replay store could not be asked: " + err.Error())
+		ctx.Error(pkerrors.NewProblem("err:upstream:unavailable",
+			pkerrors.WithStatus(fasthttp.StatusServiceUnavailable)))
 
 		return "", false
 	}

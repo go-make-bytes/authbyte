@@ -101,7 +101,9 @@ type App struct {
 // README's "Supported configurations" section.
 type ScopeResolver interface {
 	// Tenant is the organisation the token will be issued for, empty when none is
-	// named; the register dates the sign-in in that organisation alone.
+	// named; the register dates the sign-in in that organisation alone. A name that
+	// is not shaped as an organisation id arrives as 26 zeros, an id no organisation
+	// has, so that nothing is dated.
 	Memberships(ctx *azugo.Context, subjectKey, tenant string) ([]rolebyte.Membership, error)
 	// Admit offers a person who authenticated through an organisation's own
 	// directory to the register's admission door; true when a membership was
@@ -165,6 +167,9 @@ type SessionStore interface {
 	ReplaceShared(ctx context.Context, id string, sh *session.Shared) error
 	LoadShared(ctx context.Context, id string) (*session.Shared, error)
 	PutSharedApp(ctx context.Context, id, client, sid string, until time.Time) (string, error)
+	// SharedAppEnded drops from the list a replaced app session that has been
+	// ended. Until then EndShared answers it with the others.
+	SharedAppEnded(ctx context.Context, id, sid string) error
 	EndShared(ctx context.Context, id string) (map[string]string, error)
 	// AddConnection keeps an AI app's connection in its assistant's index, by
 	// workspace and assistant, until until; Connections answers the index's live

@@ -102,6 +102,7 @@ func storeRefusal(ctx *azugo.Context, err error) {
 		return
 	}
 
+	refusing(ctx, reasonStore)
 	ctx.Log().Warn("session store could not be read: " + err.Error())
 	ctx.Error(pkerrors.NewProblem("err:upstream:unavailable",
 		pkerrors.WithStatus(fasthttp.StatusServiceUnavailable)))
@@ -211,7 +212,8 @@ func (r *router) revoke(ctx *azugo.Context) {
 	// nothing is answered from it and no app renews. The revoke does not say why
 	// the app revoked, so a session discarded after a failed ID token check ends
 	// them too, the reading that fails closed.
-	r.endShared(ctx, sess.Shared, sess.Subject, endedSignOut)
+	// The session asked about has ended; a failure past it is logged there.
+	_ = r.endShared(ctx, sess.Shared, sess.Subject, endedSignOut)
 
 	r.Audit().SessionEnded(ctx, sess.Subject, sess.LoginMethod)
 	ctx.StatusCode(fasthttp.StatusOK)
