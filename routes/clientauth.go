@@ -21,6 +21,7 @@ import (
 func clientSecret(ctx *azugo.Context, clientID string) (secret string, presented, ok bool) {
 	basicID, basicSecret, hasBasic, valid := basicCredentials(ctx.Header.Get("Authorization"))
 	if !valid || (hasBasic && basicID != clientID) {
+		refusing(ctx, reasonClient)
 		ctx.Error(corehttp.UnauthorizedError{})
 
 		return "", false, false
@@ -87,6 +88,7 @@ func (r *router) authenticateSignIn(ctx *azugo.Context, clientID string) (regist
 	}
 	client, err := r.Registry().AuthenticateSignIn(clientID, secret, presented)
 	if err != nil {
+		refusing(ctx, reasonClient)
 		ctx.Error(corehttp.UnauthorizedError{})
 
 		return registry.SignInClient{}, false

@@ -20,6 +20,7 @@ type sharedStore interface {
 	ReplaceShared(ctx context.Context, id string, sh *session.Shared) error
 	LoadShared(ctx context.Context, id string) (*session.Shared, error)
 	PutSharedApp(ctx context.Context, id, client, sid string, until time.Time) (string, error)
+	SharedAppEnded(ctx context.Context, id, sid string) error
 	SharedApps(ctx context.Context, id string) (map[string]string, error)
 	EndShared(ctx context.Context, id string) (map[string]string, error)
 }
@@ -160,5 +161,43 @@ func TestAppSessionsAreKeptPerClientAtOnce(t *testing.T) {
 
 		_, err = s.PutSharedApp(ctx, "one", "late", "sid", time.Now().Add(-time.Second))
 		qt.Check(t, qt.IsTrue(errors.Is(err, session.ErrNotFound)))
+	})
+}
+
+// A replaced app session stays in the list until it is said to have ended, so the
+// end of the shared session answers it too.
+func TestAReplacedAppSessionStaysListedUntilItHasEnded(t *testing.T) {
+	bothSharedStores(t, func(t *testing.T, s sharedStore) {
+		ctx := context.Background()
+		sh := aShared("sub-anna")
+		qt.Assert(t, qt.IsNil(s.CreateShared(ctx, "one", sh)))
+		put := func(sid string) {
+			_, err := s.PutSharedApp(ctx, "one", "app", sid, sh.ExpiresAt)
+			qt.Assert(t, qt.IsNil(err))
+		}
+		listed := func() map[string]string {
+			apps, err := s.SharedApps(ctx, "one")
+			qt.Assert(t, qt.IsNil(err))
+
+			return apps
+		}
+
+		put("first")
+		put("first")
+		qt.Check(t, qt.DeepEquals(listed(), map[string]string{"app": "first"}))
+		put("second")
+		put("third")
+		qt.Check(t, qt.DeepEquals(listed(), map[string]string{
+			"app": "third", session.EndingApp + "first": "first", session.EndingApp + "second": "second",
+		}))
+		qt.Assert(t, qt.IsNil(s.SharedAppEnded(ctx, "one", "first")))
+		qt.Assert(t, qt.IsNil(s.SharedAppEnded(ctx, "one", "never")))
+		// The current session of the app is not an ending one.
+		qt.Assert(t, qt.IsNil(s.SharedAppEnded(ctx, "one", "third")))
+		apps, err := s.EndShared(ctx, "one")
+		qt.Assert(t, qt.IsNil(err))
+		qt.Check(t, qt.DeepEquals(apps, map[string]string{"app": "third", session.EndingApp + "second": "second"}))
+		qt.Check(t, qt.IsNil(s.SharedAppEnded(ctx, "one", "second")))
+		qt.Check(t, qt.HasLen(listed(), 0))
 	})
 }

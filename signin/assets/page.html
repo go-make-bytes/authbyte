@@ -34,6 +34,12 @@
 {{- with .Who}}
 <div class="who">{{if .Name}}<span>{{.Before}}<b>{{.Name}}</b>{{.After}}</span>{{end}}<a href="{{.Again}}">{{.Link}}</a></div>
 {{- end}}
+{{- with .Back}}
+<p class="back">{{.Before}}<b>{{.Host}}</b>{{.After}}</p>
+{{- end}}
+{{- if .Retry}}
+<p class="again"><a class="btn pri" href="">{{.Retry}}</a></p>
+{{- end}}
 {{- if .Ways}}
 <form class="waylist" method="post" action="{{.Action}}">
 <input type="hidden" name="csrf" value="{{.Token}}">

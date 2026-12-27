@@ -1,7 +1,8 @@
 /*
   The sign-in page. Colours are uibyte v0.18.0's tokens, whose text pairs are
   measured at 4.5:1 or more; the typeface is the one uibyte ships, served from
-  this host under its licence (HankenGrotesk-OFL.txt).
+  this host under its licence (HankenGrotesk-OFL.txt), in the two files it comes
+  in: basic Latin, and the extended Latin letters.
 */
 
 @font-face {
@@ -10,6 +11,21 @@
   font-weight: 100 900;
   font-display: swap;
   src: url("/signin/HankenGrotesk-Variable.woff2") format("woff2");
+  unicode-range: U+20-7E, U+A0-FF, U+102, U+131, U+152-153, U+2C6, U+2DA, U+2DC, U+300-301, U+303-304,
+    U+308-309, U+323, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2039-203A, U+2044, U+20AC,
+    U+2122, U+2212, U+2215;
+}
+
+@font-face {
+  font-family: "Hanken Grotesk";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/signin/HankenGrotesk-Variable-LatinExt.woff2") format("woff2");
+  unicode-range: U+100-101, U+103-130, U+132-151, U+154-17E, U+18F, U+192, U+19D, U+1A0-1A1, U+1AF-1B0,
+    U+1CD-1D4, U+1E6-1E7, U+1EA-1EB, U+1FA-1FF, U+218-21B, U+232-233, U+237, U+259, U+272, U+2C7, U+2DD,
+    U+2F5-2F6, U+1E20-1E21, U+1E44-1E45, U+1E80-1E85, U+1E9E, U+1EF2-1EF9, U+2020, U+20AB, U+20B1,
+    U+20B3-20B4, U+20B8, U+20BD;
 }
 
 :root {
@@ -107,7 +123,8 @@ h1 { font-size: 25px; margin: 0; letter-spacing: -0.015em; overflow-wrap: anywhe
 .who { margin: 18px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); font-size: 13.5px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 14px; overflow-wrap: anywhere; }
 .who a { color: var(--ontrack-fg); text-decoration: underline; }
 .waylist { display: flex; flex-direction: column; gap: 10px; margin: 22px 0 0; }
-.who + .waylist { margin-top: 12px; }
+.back { margin: 12px 0 0; font-size: 13.5px; overflow-wrap: anywhere; }
+.who + .waylist, .back + .waylist { margin-top: 12px; }
 .btn {
   font: inherit;
   cursor: pointer;
@@ -121,6 +138,8 @@ h1 { font-size: 25px; margin: 0; letter-spacing: -0.015em; overflow-wrap: anywhe
   text-align: center;
 }
 .btn.pri { background: var(--ink); color: #ffffff; border-color: var(--ink); }
+.again { margin: 22px 0 0; }
+.again .btn { display: block; text-decoration: none; }
 
 .hint { font-size: 12.5px; color: var(--muted-strong); margin: 14px 0 0; }
 

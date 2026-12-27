@@ -305,6 +305,9 @@ func (m *Memory) PutSharedApp(_ context.Context, id, client, sid string, until t
 	}
 	previous := apps[client]
 	apps[client] = sid
+	if previous != "" && previous != sid {
+		apps[session.EndingApp+previous] = previous
+	}
 
 	b, err := json.Marshal(apps)
 	if err != nil {
@@ -313,6 +316,28 @@ func (m *Memory) PutSharedApp(_ context.Context, id, client, sid string, until t
 	m.entries["shared-apps:"+id] = entry{value: b, expires: until}
 
 	return previous, nil
+}
+
+func (m *Memory) SharedAppEnded(_ context.Context, id, sid string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	e, ok := m.entries["shared-apps:"+id]
+	if !ok || !m.live(e) {
+		return nil
+	}
+	apps := map[string]string{}
+	if err := json.Unmarshal(e.value, &apps); err != nil {
+		return err
+	}
+	delete(apps, session.EndingApp+sid)
+	b, err := json.Marshal(apps)
+	if err != nil {
+		return err
+	}
+	m.entries["shared-apps:"+id] = entry{value: b, expires: e.expires}
+
+	return nil
 }
 
 func (m *Memory) SharedApps(_ context.Context, id string) (map[string]string, error) {

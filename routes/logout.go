@@ -1,7 +1,11 @@
 package routes
 
 import (
+	pkerrors "github.com/gmb-lib/go-platform-kit/errors"
+	"github.com/go-make-bytes/authbyte/signin"
+
 	"azugo.io/azugo"
+	"github.com/valyala/fasthttp"
 )
 
 // logout is the browser's leg of a sign-out: for eParaksts-federated logins it
@@ -54,10 +58,22 @@ func (r *router) logout(ctx *azugo.Context) {
 		return
 	}
 
-	// The browser's shared session ends with its sign-out, with every app session
-	// signed in under it, and its cookie goes.
-	if id, sh := r.browserShared(ctx); sh != nil {
-		r.endShared(ctx, id, sh.Subject, endedSignOut)
+	// The shared session the browser's cookie names ends with its sign-out, with
+	// every app session signed in under it, and the cookie goes: also where the
+	// cookie holds a secret a later sign-in replaced. Where the store cannot say
+	// or cannot end it, nobody is told they are signed out: the cookie stays, and
+	// trying again ends it. An app session whose own end the store then refuses
+	// is logged, and lasts to its end.
+	id, sh, _, err := r.cookieShared(ctx)
+	if err == nil && sh != nil {
+		err = r.endShared(ctx, id, sh.Subject, endedSignOut)
+	}
+	if err != nil {
+		r.signOutUnfinished(ctx)
+
+		return
+	}
+	if sh != nil {
 		clearCookie(ctx, sharedCookie)
 	}
 
@@ -87,4 +103,18 @@ func (r *router) logout(ctx *azugo.Context) {
 	// Non-federated (e.g. Web eID card login) — no IdP cookie to clear.
 	// Post-logout target may be cross-origin — bypass same-origin sanitizing.
 	ctx.RedirectUnsafe(redirectURI)
+}
+
+// signOutUnfinished answers a sign-out the store could not carry out: a page to
+// a browser, the error to anything else. Nobody is sent on.
+func (r *router) signOutUnfinished(ctx *azugo.Context) {
+	problem := pkerrors.NewProblem("err:upstream:unavailable", pkerrors.WithStatus(fasthttp.StatusServiceUnavailable))
+	if !ctx.AcceptsExplicit("text/html") {
+		ctx.Error(problem)
+
+		return
+	}
+	lang := pageLanguage(ctx, "")
+	w := signin.For(lang)
+	r.renderPage(ctx, fasthttp.StatusServiceUnavailable, signin.Page{Lang: lang, Words: w, Title: w.SignOutUnfinished, Retry: w.TryAgain})
 }

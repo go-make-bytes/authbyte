@@ -1,7 +1,9 @@
 package routes
 
 import (
+	"maps"
 	"net/url"
+	"slices"
 
 	"azugo.io/azugo"
 	"github.com/valyala/fasthttp"
@@ -76,4 +78,28 @@ func (p authParams) get(key string) string {
 // encode is the request as a query string, for an address that repeats it.
 func (p authParams) encode() string {
 	return url.Values(p).Encode()
+}
+
+// repeated names a parameter given more than once, which no request may do
+// [RFC 6749 §3.1, §3.2]; resource alone may be repeated [RFC 8707 §2]. An
+// empty value counts as given.
+func (p authParams) repeated() (string, bool) {
+	for _, name := range slices.Sorted(maps.Keys(p)) {
+		if name != "resource" && len(p[name]) > 1 {
+			return name, true
+		}
+	}
+
+	return "", false
+}
+
+// formParams are the parameters of a posted form, URL-encoded or multipart, as
+// the framework has read it: it must have been read before, under the body
+// limit.
+func formParams(ctx *azugo.Context) authParams {
+	if form, err := ctx.Request().MultipartForm(); err == nil {
+		return form.Value
+	}
+
+	return argsParams(ctx.Request().PostArgs())
 }

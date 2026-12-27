@@ -42,11 +42,19 @@ return 1`
 const liveConnections = `redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
 return redis.call('ZRANGE', KEYS[1], 0, -1)`
 
+// EndingApp begins the name under which a shared session's list keeps an app
+// session that another one has replaced and that is not yet known to have ended.
+// No client id begins with a zero byte.
+const EndingApp = "\x00ending:"
+
 // putSharedApp records an app session under a shared session in one step,
 // answering the session the same client had there before ("" when none), so two
 // sign-ins at once neither lose a client nor leave an earlier session unnamed.
+// The replaced session stays in the list, under EndingApp and its own id, so a
+// sign-out still reaches it until it is known to have ended.
 const putSharedApp = `local o = redis.call('HGET', KEYS[1], ARGV[1])
 redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+if o and o ~= ARGV[2] then redis.call('HSET', KEYS[1], ARGV[4] .. o, o) end
 redis.call('PEXPIRE', KEYS[1], ARGV[3])
 if o then return o end
 return ''`
@@ -344,13 +352,24 @@ func (s *Store) PutSharedApp(ctx context.Context, id, client, sid string, until 
 	}
 
 	cmd := con.B().Eval().Script(putSharedApp).Numkeys(1).Key(s.key(sharedAppsInstance, id)).
-		Arg(client, sid, strconv.FormatInt(left.Milliseconds(), 10)).Build()
+		Arg(client, sid, strconv.FormatInt(left.Milliseconds(), 10), EndingApp).Build()
 
 	return con.Do(ctx, cmd).ToString()
 }
 
+// SharedAppEnded takes out of the shared session's list the replaced app session
+// sid, which the caller has ended. It is no error when it is not there.
+func (s *Store) SharedAppEnded(ctx context.Context, id, sid string) error {
+	con := s.cache.Connection()
+	if con == nil {
+		return cache.ErrCacheUnavailable
+	}
+
+	return con.Do(ctx, con.B().Hdel().Key(s.key(sharedAppsInstance, id)).Field(EndingApp+sid).Build()).Error()
+}
+
 // SharedApps answers the app sessions signed in under the shared session id, by
-// client.
+// client; a replaced one not yet known to have ended is named under EndingApp.
 func (s *Store) SharedApps(ctx context.Context, id string) (map[string]string, error) {
 	con := s.cache.Connection()
 	if con == nil {

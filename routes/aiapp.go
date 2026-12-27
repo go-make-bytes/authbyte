@@ -3,8 +3,10 @@ package routes
 import (
 	"crypto/subtle"
 	"errors"
+	"net"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	"azugo.io/azugo"
 	corehttp "azugo.io/core/http"
 	"github.com/valyala/fasthttp"
+	"golang.org/x/net/idna"
 )
 
 // An AI app is a sign-in client a person connects to one resource, an MCP server,
@@ -109,7 +112,7 @@ func (r *router) askAssistant(ctx *azugo.Context, flow *session.Flow, sid string
 	}
 
 	app, _ := r.Registry().AIApp(flow.ClientID)
-	r.showAssistantPage(ctx, app, ticket, own, binding, personName(sess), signInAgain(flow.Request))
+	r.showAssistantPage(ctx, app, ticket, own, binding, personName(sess), signInAgain(flow.Request), flow.AppRedirectURI)
 }
 
 // personsAssistants is the person's own assistants from the register; none when
@@ -146,12 +149,34 @@ func signInAgain(request string) string {
 	return "/authorize?" + q.Encode()
 }
 
+// returnHost is the host of the address an application's answer goes to, as the
+// page names it: whole, so that no part of a long name is hidden, in lower case,
+// with a name outside ASCII in its punycode, and with a port other than the
+// scheme's own. It is "" for the person's own computer.
+func returnHost(address string) string {
+	u, err := url.Parse(address)
+	if err != nil || registry.IsLoopback(u.Hostname()) {
+		return ""
+	}
+	host, err := idna.ToASCII(strings.ToLower(u.Hostname()))
+	if err != nil {
+		host = strings.Trim(strconv.QuoteToASCII(u.Hostname()), `"`)
+	}
+	// Plain http is loopback alone, so 443 is the one port left unsaid.
+	if port := u.Port(); port != "" && (u.Scheme != "https" || port != "443") {
+		host = net.JoinHostPort(host, port)
+	}
+
+	return host
+}
+
 // showAssistantPage answers with the sign-in page listing the person's own
 // assistants, each by its name and its workspace; one is still asked, so the
 // person sees which. None is the refusal in words, and no code. The page offers
 // the way (again) to sign in as somebody else, and says whose sign-in it is where
-// the person's name is known.
-func (r *router) showAssistantPage(ctx *azugo.Context, app registry.SignInClient, ticket string, own []rolebyte.Assistant, binding, person, again string) {
+// the person's name is known. Where the answer goes (returnTo) is not the
+// person's own computer, the page names the host.
+func (r *router) showAssistantPage(ctx *azugo.Context, app registry.SignInClient, ticket string, own []rolebyte.Assistant, binding, person, again, returnTo string) {
 	lang := pageLanguage(ctx, "")
 	w := signin.For(lang)
 	name := appName(app)
@@ -166,6 +191,10 @@ func (r *router) showAssistantPage(ctx *azugo.Context, app registry.SignInClient
 	if again != "" {
 		before, after, _ := strings.Cut(w.SignedInAs, "{name}")
 		p.Who = &signin.Who{Before: before, Name: person, After: after, Again: again, Link: w.NotYou}
+	}
+	if host := returnHost(returnTo); host != "" {
+		before, after, _ := strings.Cut(w.ReturnsTo, "{host}")
+		p.Back = &signin.Back{Before: before, Host: host, After: after}
 	}
 	if len(own) == 0 {
 		p.Notice = &signin.Notice{Text: w.NoAssistant}
@@ -337,12 +366,7 @@ func oauthError(ctx *azugo.Context, status int, code string) {
 // grantForApp answers an AI app at the token endpoint: the code exchange or a
 // refresh, with no proof-of-possession key, which an AI app holds none of.
 func (r *router) grantForApp(ctx *azugo.Context, grant string, app registry.SignInClient) {
-	if grant == "refresh_token" {
-		defer r.logRefusedRenewal(ctx, app.ClientID)
-	}
 	if _, ok := r.authenticateSignIn(ctx, app.ClientID); !ok {
-		refusing(ctx, reasonClient)
-
 		return
 	}
 	// Named again at the token endpoint, it must be the app's one resource
@@ -382,19 +406,37 @@ func (r *router) appCodeExchange(ctx *azugo.Context, app registry.SignInClient) 
 
 			return
 		}
+		refusing(ctx, reasonUnknownCode)
 		oauthError(ctx, fasthttp.StatusBadRequest, "invalid_grant")
 
 		return
 	}
-	if appCode.ClientID != app.ClientID || appCode.RedirectURI != redirectURI || appCode.Assistant == "" ||
-		!verifyPKCE(verifier, appCode.CodeChallenge, appCode.CodeChallengeMethod) {
+	wrong := ""
+	switch {
+	case appCode.ClientID != app.ClientID:
+		wrong = reasonOtherClient
+	case appCode.RedirectURI != redirectURI:
+		wrong = reasonRedirect
+	case appCode.Assistant == "":
+		wrong = reasonAssistant
+	case !verifyPKCE(verifier, appCode.CodeChallenge, appCode.CodeChallengeMethod):
+		wrong = reasonVerifier
+	}
+	if wrong != "" {
+		refusing(ctx, wrong)
 		oauthError(ctx, fasthttp.StatusBadRequest, "invalid_grant")
 
 		return
 	}
 
 	sess, err := r.Session().LoadSession(ctx, appCode.SessionID)
+	if err != nil && !errors.Is(err, session.ErrNotFound) {
+		storeRefusal(ctx, err)
+
+		return
+	}
 	if err != nil || sess.Assistant != appCode.Assistant || sess.ClientID != app.ClientID {
+		refusing(ctx, reasonSessionEnded)
 		oauthError(ctx, fasthttp.StatusBadRequest, "invalid_grant")
 
 		return
@@ -415,17 +457,20 @@ func (r *router) appCodeExchange(ctx *azugo.Context, app registry.SignInClient) 
 		SessionID: appCode.SessionID,
 		ClientID:  app.ClientID,
 	}, sess.ExpiresAt); err != nil {
+		refusing(ctx, lookupReason(err, reasonSessionEnded))
 		storeRefusal(ctx, err)
 
 		return
 	}
 	if err := r.Session().ReplaceSession(ctx, appCode.SessionID, sess); err != nil {
+		refusing(ctx, lookupReason(err, reasonSessionEnded))
 		storeRefusal(ctx, err)
 
 		return
 	}
 	if err := r.Session().AddConnection(ctx, sess.Tenant, sess.Assistant,
 		session.Connection{ID: sess.SID, SessionID: appCode.SessionID}, sess.ExpiresAt); err != nil {
+		refusing(ctx, lookupReason(err, reasonSessionEnded))
 		storeRefusal(ctx, err)
 
 		return
@@ -642,6 +687,7 @@ func (r *router) appConnectionLive(ctx *azugo.Context, client string, subject *c
 	// Refused as an unusable subject token is, with its own code, so the app's
 	// server can tell the app to sign in again rather than to try again later.
 	refuse := func(reason string) bool {
+		refusing(ctx, reasonConnection)
 		r.Audit().DelegationRefused(ctx, client, subject.Subject, reason)
 		ctx.Error(pkerrors.NewProblem("err:connection:ended", pkerrors.WithStatus(fasthttp.StatusUnauthorized),
 			pkerrors.WithTitle("The AI app's connection has ended; it must sign in again")))
@@ -785,9 +831,19 @@ func (r *router) revokeApp(ctx *azugo.Context, app registry.SignInClient, token 
 	}
 
 	sess, err := r.Session().LoadSession(ctx, grant.SessionID)
-	if err != nil {
-		_ = r.Session().DeleteRefresh(ctx, key)
+	if errors.Is(err, session.ErrNotFound) {
+		// The session has ended already; the grant outlived it.
+		if err := r.Session().DeleteRefresh(ctx, key); err != nil {
+			storeRefusal(ctx, err)
+
+			return
+		}
 		ctx.StatusCode(fasthttp.StatusOK)
+
+		return
+	}
+	if err != nil {
+		storeRefusal(ctx, err)
 
 		return
 	}

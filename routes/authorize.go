@@ -135,6 +135,16 @@ func (r *router) readAuthorize(ctx *azugo.Context, p authParams) (*authorizeRequ
 		return nil, false
 	}
 
+	// The client and the return address name where a request is answered: given
+	// twice they name no one place, so nothing is sent anywhere.
+	for _, name := range []string{"client_id", "redirect_uri"} {
+		if len(p[name]) > 1 {
+			r.cannotStart(ctx, fasthttp.StatusBadRequest, azugo.ParamInvalidError{Name: name, Tag: "once"}, next)
+
+			return nil, false
+		}
+	}
+
 	// Validate the redirect_uri against the registered allowlist BEFORE saving
 	// any state or redirecting — prevents open-redirect attacks ([RFC 6749 §10.6]).
 	if err := r.Registry().ValidateRedirectURI(clientID, redirectURI); err != nil {
@@ -157,6 +167,10 @@ func (r *router) readAuthorize(ctx *azugo.Context, p authParams) (*authorizeRequ
 		ctx.RedirectUnsafe(appendErrorState(redirectURI, r.issuerID(), code, description, req.spaState))
 
 		return nil, false
+	}
+
+	if _, twice := p.repeated(); twice {
+		return refuse("invalid_request", "a parameter is given more than once")
 	}
 
 	// PKCE is S256 only. A missing challenge or any other method is answered at

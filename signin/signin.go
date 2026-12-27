@@ -22,9 +22,10 @@ var page = template.Must(template.ParseFS(assets, "assets/page.html"))
 // Asset is one file the page loads from this host, by its name under /signin/.
 func Asset(name string) ([]byte, string, bool) {
 	types := map[string]string{
-		"style.css":                    "text/css; charset=utf-8",
-		"HankenGrotesk-Variable.woff2": "font/woff2",
-		"HankenGrotesk-OFL.txt":        "text/plain; charset=utf-8",
+		"style.css":                             "text/css; charset=utf-8",
+		"HankenGrotesk-Variable.woff2":          "font/woff2",
+		"HankenGrotesk-Variable-LatinExt.woff2": "font/woff2",
+		"HankenGrotesk-OFL.txt":                 "text/plain; charset=utf-8",
 		// The card's script, and the Web eID library it loads to reach the card
 		// (2.2.0, its licence in its own header).
 		"card.js":    "text/javascript; charset=utf-8",
@@ -71,6 +72,11 @@ type Words struct {
 	// Whose sign-in the assistant page stands on ({name} the person), and the
 	// link that signs in again as somebody else.
 	SignedInAs, NotYou string
+	// Where the assistant page's answer goes ({host} its name), said when that
+	// is not the person's own computer.
+	ReturnsTo string
+	// A sign-out the service could not carry out, and the button that asks again.
+	SignOutUnfinished, TryAgain string
 }
 
 // CardSoftwareURL is where a person gets the card software and its browser
@@ -82,68 +88,74 @@ var Languages = []string{"en", "lv"}
 
 var words = map[string]Words{
 	"en": {
-		Self:           "English",
-		Language:       "Language",
-		Title:          "Sign in to {app}",
-		Lead:           "Choose how to sign in. You come back to {app} once you are in.",
-		Cancelled:      "The sign-in was cancelled. Nothing happened — you can try again.",
-		ProviderError:  "The identity provider could not complete the sign-in. Try again; if it keeps failing, it is on their side rather than yours.",
-		Expired:        "That sign-in took too long and has expired. Start a fresh one.",
-		NoWays:         "No way to sign in is set up here. Tell whoever runs this deployment.",
-		Operator:       "Sign-in run by {operator} for {app}",
-		BadTitle:       "This sign-in cannot start",
-		BadLead:        "The link that brought you here is not one this sign-in knows. Go back to the app you came from and start again.",
-		Organisation:   "Your organisation’s sign-in",
-		HintRedirect:   "{name} opens your company’s own sign-in page.",
-		HintMobile:     "{name} asks you to approve in its app on your phone.",
-		HintScan:       "{name} has you scan your ID card with your phone.",
-		HintPlugin:     "{name} opens eParaksts, where you sign in with the ID card in your card reader; it asks for your PIN.",
-		HintCard:       "{name} is your ID card, read by the card software on this computer; it asks for your PIN.",
-		Waiting:        "Waiting for the card…",
-		CardFailed:     "That did not complete. Check the card is in the reader and try again.",
-		MissingTitle:   "The card software is not running",
-		MissingLead:    "Signing in with a card needs the ID-software and its browser extension on this computer. Install it, then try again — nothing here has to be redone.",
-		MissingAction:  "Get the ID software",
-		CardLate:       "The eID program did not answer in time. It may still be starting. Try again.",
-		NoScript:       "Signing in with a card needs JavaScript turned on in this browser.",
-		AssistantTitle: "Connect {app}",
-		AssistantLead:  "Choose which of your assistants {app} works as. It does only what you and that assistant may both do.",
-		AssistantHint:  "You can sign {app} out at any time.",
-		NoAssistant:    "You have no assistant in any workspace. An administrator makes one for you in People & access.",
-		SignedInAs:     "You are signed in as {name}",
-		NotYou:         "Not you? Sign in again",
+		Self:              "English",
+		Language:          "Language",
+		Title:             "Sign in to {app}",
+		Lead:              "Choose how to sign in. You come back to {app} once you are in.",
+		Cancelled:         "The sign-in was cancelled. Nothing happened — you can try again.",
+		ProviderError:     "The identity provider could not complete the sign-in. Try again; if it keeps failing, it is on their side rather than yours.",
+		Expired:           "That sign-in took too long and has expired. Start a fresh one.",
+		NoWays:            "No way to sign in is set up here. Tell whoever runs this deployment.",
+		Operator:          "Sign-in run by {operator} for {app}",
+		BadTitle:          "This sign-in cannot start",
+		BadLead:           "The link that brought you here is not one this sign-in knows. Go back to the app you came from and start again.",
+		Organisation:      "Your organisation’s sign-in",
+		HintRedirect:      "{name} opens your company’s own sign-in page.",
+		HintMobile:        "{name} asks you to approve in its app on your phone.",
+		HintScan:          "{name} has you scan your ID card with your phone.",
+		HintPlugin:        "{name} opens eParaksts, where you sign in with the ID card in your card reader; it asks for your PIN.",
+		HintCard:          "{name} is your ID card, read by the card software on this computer; it asks for your PIN.",
+		Waiting:           "Waiting for the card…",
+		CardFailed:        "That did not complete. Check the card is in the reader and try again.",
+		MissingTitle:      "The card software is not running",
+		MissingLead:       "Signing in with a card needs the ID-software and its browser extension on this computer. Install it, then try again — nothing here has to be redone.",
+		MissingAction:     "Get the ID software",
+		CardLate:          "The eID program did not answer in time. It may still be starting. Try again.",
+		NoScript:          "Signing in with a card needs JavaScript turned on in this browser.",
+		AssistantTitle:    "Connect {app}",
+		AssistantLead:     "Choose which of your assistants {app} works as. It does only what you and that assistant may both do.",
+		AssistantHint:     "You can sign {app} out at any time.",
+		NoAssistant:       "You have no assistant in any workspace. An administrator makes one for you in People & access.",
+		SignedInAs:        "You are signed in as {name}",
+		NotYou:            "Not you? Sign in again",
+		ReturnsTo:         "Next, {host} opens. Go on only if you know that site.",
+		SignOutUnfinished: "The sign-out did not finish",
+		TryAgain:          "Try again",
 	},
 	"lv": {
-		Self:           "Latviešu",
-		Language:       "Valoda",
-		Title:          "Pieslēgšanās lietotnei {app}",
-		Lead:           "Izvēlieties, kā pieslēgties. Pēc pieslēgšanās jūs atgriezīsieties lietotnē {app}.",
-		Cancelled:      "Pieslēgšanās tika atcelta. Nekas nenotika — varat mēģināt vēlreiz.",
-		ProviderError:  "Identitātes pakalpojums nevarēja pabeigt pieslēgšanos. Mēģiniet vēlreiz; ja neizdodas atkārtoti, vaina ir viņu pusē.",
-		Expired:        "Šī pieslēgšanās ilga par ilgu un ir beigusies. Sāciet jaunu.",
-		NoWays:         "Šeit nav iestatīta neviena pieslēgšanās iespēja. Pasakiet to tam, kas uztur šo izvietojumu.",
-		Operator:       "Pieslēgšanos lietotnei {app} nodrošina {operator}",
-		BadTitle:       "Šo pieslēgšanos nevar sākt",
-		BadLead:        "Saite, kas jūs šeit atveda, šai pieslēgšanai nav zināma. Atgriezieties lietotnē, no kuras nācāt, un sāciet vēlreiz.",
-		Organisation:   "Jūsu organizācijas pieslēgšanās",
-		HintRedirect:   "{name} atver jūsu uzņēmuma pieslēgšanās lapu.",
-		HintMobile:     "{name} lūgs apstiprināt pieslēgšanos lietotnē jūsu tālrunī.",
-		HintScan:       "Ar {name} jūs noskenējat savu ID karti ar tālruni.",
-		HintPlugin:     "{name} atver eParaksts lapu, kur pieslēdzaties ar ID karti kartes lasītājā; būs jāievada PIN.",
-		HintCard:       "{name} ir jūsu ID karte, ko nolasa šī datora ID programmatūra; tā prasīs PIN.",
-		Waiting:        "Gaida karti…",
-		CardFailed:     "Neizdevās pabeigt. Pārbaudiet, vai karte ir lasītājā, un mēģiniet vēlreiz.",
-		MissingTitle:   "ID programmatūra nedarbojas",
-		MissingLead:    "Pieslēgšanai ar karti nepieciešama ID programmatūra un tās pārlūka paplašinājums šajā datorā. Uzinstalējiet to un mēģiniet vēlreiz — neko no jauna sākt nevajag.",
-		MissingAction:  "Iegūt ID programmatūru",
-		CardLate:       "eID programma neatbildēja laikā. Iespējams, tā vēl tikai palaižas. Mēģiniet vēlreiz.",
-		NoScript:       "Pieslēgšanai ar karti šajā pārlūkā jābūt ieslēgtam JavaScript.",
-		AssistantTitle: "Pievienot {app}",
-		AssistantLead:  "Izvēlieties, kurš no jūsu asistentiem būs {app}. Tas darīs tikai to, ko drīkstat gan jūs, gan šis asistents.",
-		AssistantHint:  "{app} varat atslēgt jebkurā brīdī.",
-		NoAssistant:    "Jums nav neviena asistenta nevienā darbvietā. Administrators to izveido jums sadaļā Cilvēki un piekļuve.",
-		SignedInAs:     "Jūs pieslēdzāties kā {name}",
-		NotYou:         "Tas neesat jūs? Pieslēdzieties no jauna",
+		Self:              "Latviešu",
+		Language:          "Valoda",
+		Title:             "Pieslēgšanās lietotnei {app}",
+		Lead:              "Izvēlieties, kā pieslēgties. Pēc pieslēgšanās jūs atgriezīsieties lietotnē {app}.",
+		Cancelled:         "Pieslēgšanās tika atcelta. Nekas nenotika — varat mēģināt vēlreiz.",
+		ProviderError:     "Identitātes pakalpojums nevarēja pabeigt pieslēgšanos. Mēģiniet vēlreiz; ja neizdodas atkārtoti, vaina ir viņu pusē.",
+		Expired:           "Šī pieslēgšanās ilga par ilgu un ir beigusies. Sāciet jaunu.",
+		NoWays:            "Šeit nav iestatīta neviena pieslēgšanās iespēja. Pasakiet to tam, kas uztur šo izvietojumu.",
+		Operator:          "Pieslēgšanos lietotnei {app} nodrošina {operator}",
+		BadTitle:          "Šo pieslēgšanos nevar sākt",
+		BadLead:           "Saite, kas jūs šeit atveda, šai pieslēgšanai nav zināma. Atgriezieties lietotnē, no kuras nācāt, un sāciet vēlreiz.",
+		Organisation:      "Jūsu organizācijas pieslēgšanās",
+		HintRedirect:      "{name} atver jūsu uzņēmuma pieslēgšanās lapu.",
+		HintMobile:        "{name} lūgs apstiprināt pieslēgšanos lietotnē jūsu tālrunī.",
+		HintScan:          "Ar {name} jūs noskenējat savu ID karti ar tālruni.",
+		HintPlugin:        "{name} atver eParaksts lapu, kur pieslēdzaties ar ID karti kartes lasītājā; būs jāievada PIN.",
+		HintCard:          "{name} ir jūsu ID karte, ko nolasa šī datora ID programmatūra; tā prasīs PIN.",
+		Waiting:           "Gaida karti…",
+		CardFailed:        "Neizdevās pabeigt. Pārbaudiet, vai karte ir lasītājā, un mēģiniet vēlreiz.",
+		MissingTitle:      "ID programmatūra nedarbojas",
+		MissingLead:       "Pieslēgšanai ar karti nepieciešama ID programmatūra un tās pārlūka paplašinājums šajā datorā. Uzinstalējiet to un mēģiniet vēlreiz — neko no jauna sākt nevajag.",
+		MissingAction:     "Iegūt ID programmatūru",
+		CardLate:          "eID programma neatbildēja laikā. Iespējams, tā vēl tikai palaižas. Mēģiniet vēlreiz.",
+		NoScript:          "Pieslēgšanai ar karti šajā pārlūkā jābūt ieslēgtam JavaScript.",
+		AssistantTitle:    "Pievienot {app}",
+		AssistantLead:     "Izvēlieties, kurš no jūsu asistentiem būs {app}. Tas darīs tikai to, ko drīkstat gan jūs, gan šis asistents.",
+		AssistantHint:     "{app} varat atslēgt jebkurā brīdī.",
+		NoAssistant:       "Jums nav neviena asistenta nevienā darbvietā. Administrators to izveido jums sadaļā Cilvēki un piekļuve.",
+		SignedInAs:        "Jūs pieslēdzāties kā {name}",
+		NotYou:            "Tas neesat jūs? Pieslēdzieties no jauna",
+		ReturnsTo:         "Pēc tam atvērsies {host}. Turpiniet tikai tad, ja šo vietni pazīstat.",
+		SignOutUnfinished: "Izrakstīšanās netika pabeigta",
+		TryAgain:          "Mēģināt vēlreiz",
 	},
 }
 
@@ -264,6 +276,9 @@ type Card struct {
 // and the link (Again its address, Link its words) to sign in as somebody else.
 type Who struct{ Before, Name, After, Again, Link string }
 
+// Back says which host the page's answer goes to: the line around its name.
+type Back struct{ Before, Host, After string }
+
 // Page is everything one showing of the page says.
 type Page struct {
 	Lang         string
@@ -271,6 +286,8 @@ type Page struct {
 	Title, Lead  string
 	Notice       *Notice
 	Who          *Who
+	Back         *Back
+	Retry        string // a button that asks for the same page again
 	Ways         []Way
 	Action       string
 	Token        string
