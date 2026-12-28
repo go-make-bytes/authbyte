@@ -233,6 +233,9 @@ func (r *router) cannotStart(ctx *azugo.Context, status int, err error, next str
 	lang := pageLanguage(ctx, "")
 	w := signin.For(lang)
 	p := signin.Page{Lang: lang, Words: w, Title: w.BadTitle, Lead: w.BadLead}
+	if status == fasthttp.StatusServiceUnavailable {
+		p.Title, p.Lead = w.UnfinishedTitle, w.UnfinishedLead
+	}
 	if next != "" {
 		p.Languages = languageMenu(lang, next)
 	}

@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -29,6 +31,7 @@ type store interface {
 	DeleteSession(ctx context.Context, sid string) error
 	SaveRefresh(ctx context.Context, key string, g *session.RefreshGrant, expiresAt time.Time) error
 	LoadRefresh(ctx context.Context, key string) (*session.RefreshGrant, error)
+	RotateRefresh(ctx context.Context, key string, g *session.RefreshGrant) (*session.RefreshGrant, error)
 	DeleteRefresh(ctx context.Context, key string) error
 }
 
@@ -175,6 +178,8 @@ func TestAReplaceAfterSignOutDoesNotBringTheSessionBack(t *testing.T) {
 		qt.Assert(t, qt.IsNil(err))
 
 		qt.Assert(t, qt.IsNil(s.DeleteSession(ctx, "sid")))
+		// One end of a session is answered as one; there is nothing to end after it.
+		notFound(t, s.DeleteSession(ctx, "sid"))
 
 		loaded.LoginMethod = "webEid"
 		notFound(t, s.ReplaceSession(ctx, "sid", loaded))
@@ -231,6 +236,71 @@ func TestARefreshGrantLivesUntilItsEnd(t *testing.T) {
 	})
 }
 
+// Rotating writes over a grant that is there and answers what was there; over
+// none it writes nothing.
+func TestARefreshGrantIsRotatedOnlyWhileItIsKept(t *testing.T) {
+	bothStores(t, func(t *testing.T, s store) {
+		ctx := context.Background()
+		unused := &session.RefreshGrant{SessionID: "sid", ClientID: "app"}
+		used := &session.RefreshGrant{SessionID: "sid", ClientID: "app", Rotated: true}
+
+		_, err := s.RotateRefresh(ctx, "none", used)
+		notFound(t, err)
+		_, err = s.LoadRefresh(ctx, "none")
+		notFound(t, err)
+
+		qt.Assert(t, qt.IsNil(s.SaveRefresh(ctx, "kept", unused, time.Now().Add(time.Hour))))
+		prior, err := s.RotateRefresh(ctx, "kept", used)
+		qt.Assert(t, qt.IsNil(err))
+		qt.Check(t, qt.DeepEquals(prior, unused))
+		got, err := s.LoadRefresh(ctx, "kept")
+		qt.Assert(t, qt.IsNil(err))
+		qt.Check(t, qt.DeepEquals(got, used))
+
+		prior, err = s.RotateRefresh(ctx, "kept", used)
+		qt.Assert(t, qt.IsNil(err))
+		qt.Check(t, qt.DeepEquals(prior, used))
+
+		// Of many at once, one finds it unused.
+		qt.Assert(t, qt.IsNil(s.SaveRefresh(ctx, "raced", unused, time.Now().Add(time.Hour))))
+		var found atomic.Int32
+		var wg sync.WaitGroup
+		for range 16 {
+			wg.Go(func() {
+				prior, err := s.RotateRefresh(ctx, "raced", used)
+				qt.Check(t, qt.IsNil(err))
+				if prior != nil && !prior.Rotated {
+					found.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		qt.Check(t, qt.Equals(found.Load(), int32(1)))
+	})
+}
+
+// A rotated grant keeps the end it had: it leaves the store then, not later, and
+// not never.
+func TestARotatedGrantKeepsItsEnd(t *testing.T) {
+	c := valkeyCache(t, testPrefix())
+	s, err := session.New(c)
+	qt.Assert(t, qt.IsNil(err))
+	grants, err := cache.Create[*session.RefreshGrant](c, "refresh")
+	qt.Assert(t, qt.IsNil(err))
+	ctx := context.Background()
+
+	g := &session.RefreshGrant{SessionID: "sid", ClientID: "app"}
+	qt.Assert(t, qt.IsNil(s.SaveRefresh(ctx, "kept", g, time.Now().Add(2*time.Second))))
+	time.Sleep(500 * time.Millisecond)
+	_, err = s.RotateRefresh(ctx, "kept", &session.RefreshGrant{SessionID: "sid", ClientID: "app", Rotated: true})
+	qt.Assert(t, qt.IsNil(err))
+
+	left, ok, err := grants.TTL(ctx, "kept")
+	qt.Assert(t, qt.IsNil(err))
+	qt.Assert(t, qt.IsTrue(ok))
+	qt.Check(t, qt.IsTrue(left > 0 && left <= 1600*time.Millisecond), qt.Commentf("%s left", left))
+}
+
 // The raw replace writes the key the typed read reads: this pins the raw write's
 // key to the cache's own layout, with and without a configured prefix.
 func TestTheReplaceWritesTheKeyTheTypedReadReads(t *testing.T) {
@@ -249,6 +319,16 @@ func TestTheReplaceWritesTheKeyTheTypedReadReads(t *testing.T) {
 		got, err := s.LoadSession(ctx, sid)
 		qt.Assert(t, qt.IsNil(err))
 		qt.Check(t, qt.Equals(got.Subject, "after"), qt.Commentf("prefix %q", prefix))
+
+		// So does the raw rotation of a refresh grant.
+		t.Cleanup(func() { _ = s.DeleteRefresh(ctx, sid) })
+		g := &session.RefreshGrant{SessionID: sid}
+		qt.Assert(t, qt.IsNil(s.SaveRefresh(ctx, sid, g, time.Now().Add(time.Minute))))
+		_, err = s.RotateRefresh(ctx, sid, &session.RefreshGrant{SessionID: sid, Rotated: true})
+		qt.Assert(t, qt.IsNil(err), qt.Commentf("prefix %q", prefix))
+		rotated, err := s.LoadRefresh(ctx, sid)
+		qt.Assert(t, qt.IsNil(err))
+		qt.Check(t, qt.IsTrue(rotated.Rotated), qt.Commentf("prefix %q", prefix))
 	}
 }
 

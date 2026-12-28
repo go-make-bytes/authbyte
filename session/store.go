@@ -59,11 +59,11 @@ redis.call('PEXPIRE', KEYS[1], ARGV[3])
 if o then return o end
 return ''`
 
-// takeSharedApps answers a shared session's list of app sessions and removes it
-// in one step, so the list is taken once.
-const takeSharedApps = `local a = redis.call('HGETALL', KEYS[1])
-redis.call('DEL', KEYS[1])
-return a`
+// dropSharedApp takes an entry out of a shared session's list only while it
+// still names the app session given, so one a sign-in has just written there
+// stays.
+const dropSharedApp = `if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then return redis.call('HDEL', KEYS[1], ARGV[1]) end
+return 0`
 
 // Store keeps flows, application codes, sessions and refresh grants in the
 // application's shared cache, so they survive a restart and are shared by every
@@ -236,9 +236,24 @@ func (s *Store) LoadSession(ctx context.Context, sid string) (*Session, error) {
 	return sess, nil
 }
 
-// DeleteSession ends a session.
+// DeleteSession ends a session: ErrNotFound when there was none to end. Of two
+// callers at once, only one is answered nil, so an end is counted once.
 func (s *Store) DeleteSession(ctx context.Context, sid string) error {
-	return s.sessions.Delete(ctx, sid)
+	con := s.cache.Connection()
+	if con == nil {
+		return cache.ErrCacheUnavailable
+	}
+
+	// The typed cache's delete does not say whether there was anything to delete.
+	n, err := con.Do(ctx, con.B().Del().Key(s.key(sessionInstance, sid)).Build()).AsInt64()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+
+	return nil
 }
 
 // SaveRefresh keeps a refresh grant under key until expiresAt.
@@ -264,11 +279,38 @@ func (s *Store) LoadRefresh(ctx context.Context, key string) (*RefreshGrant, err
 	return g, nil
 }
 
-// TakeRefresh loads and deletes the refresh grant kept under key in one step
-// (GETDEL), so of two callers presenting one refresh token at once only one
-// gets it.
-func (s *Store) TakeRefresh(ctx context.Context, key string) (*RefreshGrant, error) {
-	return take(ctx, s.refresh, key)
+// RotateRefresh writes g over the refresh grant kept under key and answers the
+// grant that was there, in one step, keeping the grant's end (SET … XX KEEPTTL
+// GET). It writes only over a grant that exists: ErrNotFound when there is none.
+// Of two callers at once, one is answered the grant as it was and the other what
+// the first wrote.
+func (s *Store) RotateRefresh(ctx context.Context, key string, g *RefreshGrant) (*RefreshGrant, error) {
+	con := s.cache.Connection()
+	if con == nil {
+		return nil, cache.ErrCacheUnavailable
+	}
+
+	b, err := json.Marshal(g)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd := con.B().Set().Key(s.key(refreshInstance, key)).Value(string(b)).Xx().Get().Keepttl().Build()
+
+	old, err := con.Do(ctx, cmd).AsBytes()
+	if valkey.IsValkeyNil(err) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	prior := &RefreshGrant{}
+	if err := json.Unmarshal(old, prior); err != nil {
+		return nil, fmt.Errorf("session: the stored refresh grant is not readable: %w", err)
+	}
+
+	return prior, nil
 }
 
 // DeleteRefresh removes the refresh grant kept under key.
@@ -368,6 +410,20 @@ func (s *Store) SharedAppEnded(ctx context.Context, id, sid string) error {
 	return con.Do(ctx, con.B().Hdel().Key(s.key(sharedAppsInstance, id)).Field(EndingApp+sid).Build()).Error()
 }
 
+// DropSharedApp takes the entry field, as SharedApps names it, out of the shared
+// session's list, only while it still names the app session sid, which the
+// caller has ended. It is no error when the entry is gone or names another.
+func (s *Store) DropSharedApp(ctx context.Context, id, field, sid string) error {
+	con := s.cache.Connection()
+	if con == nil {
+		return cache.ErrCacheUnavailable
+	}
+
+	cmd := con.B().Eval().Script(dropSharedApp).Numkeys(1).Key(s.key(sharedAppsInstance, id)).Arg(field, sid).Build()
+
+	return con.Do(ctx, cmd).Error()
+}
+
 // SharedApps answers the app sessions signed in under the shared session id, by
 // client; a replaced one not yet known to have ended is named under EndingApp.
 func (s *Store) SharedApps(ctx context.Context, id string) (map[string]string, error) {
@@ -379,29 +435,28 @@ func (s *Store) SharedApps(ctx context.Context, id string) (map[string]string, e
 	return con.Do(ctx, con.B().Hgetall().Key(s.key(sharedAppsInstance, id)).Build()).AsStrMap()
 }
 
-// EndShared removes the shared session id and answers the app sessions signed in
-// under it, by client, for the caller to end. The record goes first and its list
-// after it, each in one step, so of two ends at once only one takes the list (the
-// other is answered session.ErrNotFound, as the end of one already gone is), and
-// an app recorded after the list was taken finds the record gone when it reads it
-// again. Each step names one key, as a cluster needs.
-func (s *Store) EndShared(ctx context.Context, id string) (map[string]string, error) {
+// EndShared removes the shared session id's record, in one step: of two ends at
+// once one removes it, and the other is answered session.ErrNotFound, as the end
+// of one already gone is. The list of its app sessions stays, for the caller to
+// read with SharedApps and to take each entry out with DropSharedApp once that
+// session has ended; an app recorded after the list was read finds the record
+// gone when it reads it again. What is never taken out leaves the store at the
+// shared session's end.
+func (s *Store) EndShared(ctx context.Context, id string) error {
 	con := s.cache.Connection()
 	if con == nil {
-		return nil, cache.ErrCacheUnavailable
+		return cache.ErrCacheUnavailable
 	}
 
 	removed, err := con.Do(ctx, con.B().Del().Key(s.key(sharedInstance, id)).Build()).AsInt64()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if removed == 0 {
-		return nil, ErrNotFound
+		return ErrNotFound
 	}
 
-	cmd := con.B().Eval().Script(takeSharedApps).Numkeys(1).Key(s.key(sharedAppsInstance, id)).Build()
-
-	return con.Do(ctx, cmd).AsStrMap()
+	return nil
 }
 
 // connectionKey is the index key of an assistant's connections in a workspace.

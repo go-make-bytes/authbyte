@@ -492,7 +492,7 @@ func (r *router) grantAuthorizationCode(ctx *azugo.Context, thumbprint string) {
 	redeemedOK := false
 	defer func() {
 		if !redeemedOK {
-			r.endAppSession(ctx, appCode.SessionID)
+			_, _ = r.endAppSession(ctx, appCode.SessionID)
 		}
 	}()
 

@@ -37,6 +37,31 @@ type faultStore struct {
 	mu     sync.Mutex
 	faults map[string]fault
 	calls  map[string]int
+	// before and after run once, just before and just after the store's next
+	// call of an operation: what another request does in between.
+	before map[string]func()
+	after  map[string]func()
+}
+
+// once sets f to run once around the store's next call of op.
+func (s *faultStore) once(hooks *map[string]func(), op string, f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if *hooks == nil {
+		*hooks = map[string]func(){}
+	}
+	(*hooks)[op] = f
+}
+
+// hook takes op's function out of hooks and runs it.
+func (s *faultStore) hook(hooks map[string]func(), op string) {
+	s.mu.Lock()
+	f := hooks[op]
+	delete(hooks, op)
+	s.mu.Unlock()
+	if f != nil {
+		f()
+	}
 }
 
 func newFaultStore(mem *sessiontest.Memory) *faultStore {
@@ -62,6 +87,9 @@ func (s *faultStore) run(op string, call func() error) error {
 	f, set := s.faults[op]
 	hit := set && (f.nth == 0 || f.nth == s.calls[op])
 	s.mu.Unlock()
+
+	s.hook(s.before, op)
+	defer s.hook(s.after, op)
 
 	if !hit {
 		return call()
@@ -105,6 +133,34 @@ func (s *faultStore) DeleteRefresh(ctx context.Context, key string) error {
 	return s.run("DeleteRefresh", func() error { return s.Memory.DeleteRefresh(ctx, key) })
 }
 
+func (s *faultStore) ReplaceSession(ctx context.Context, sid string, sess *session.Session) error {
+	return s.run("ReplaceSession", func() error { return s.Memory.ReplaceSession(ctx, sid, sess) })
+}
+
+func (s *faultStore) RotateRefresh(ctx context.Context, key string, g *session.RefreshGrant) (*session.RefreshGrant, error) {
+	var out *session.RefreshGrant
+	err := s.run("RotateRefresh", func() (e error) { out, e = s.Memory.RotateRefresh(ctx, key, g); return })
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
+func (s *faultStore) SharedApps(ctx context.Context, id string) (map[string]string, error) {
+	var out map[string]string
+	err := s.run("SharedApps", func() (e error) { out, e = s.Memory.SharedApps(ctx, id); return })
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
+func (s *faultStore) DropSharedApp(ctx context.Context, id, field, sid string) error {
+	return s.run("DropSharedApp", func() error { return s.Memory.DropSharedApp(ctx, id, field, sid) })
+}
+
 func (s *faultStore) LoadShared(ctx context.Context, id string) (*session.Shared, error) {
 	var out *session.Shared
 	err := s.run("LoadShared", func() (e error) { out, e = s.Memory.LoadShared(ctx, id); return })
@@ -113,6 +169,10 @@ func (s *faultStore) LoadShared(ctx context.Context, id string) (*session.Shared
 	}
 
 	return out, nil
+}
+
+func (s *faultStore) ReplaceShared(ctx context.Context, id string, sh *session.Shared) error {
+	return s.run("ReplaceShared", func() error { return s.Memory.ReplaceShared(ctx, id, sh) })
 }
 
 func (s *faultStore) PutSharedApp(ctx context.Context, id, client, sid string, until time.Time) (string, error) {
@@ -125,14 +185,8 @@ func (s *faultStore) PutSharedApp(ctx context.Context, id, client, sid string, u
 	return out, nil
 }
 
-func (s *faultStore) EndShared(ctx context.Context, id string) (map[string]string, error) {
-	var out map[string]string
-	err := s.run("EndShared", func() (e error) { out, e = s.Memory.EndShared(ctx, id); return })
-	if err != nil {
-		return nil, err
-	}
-
-	return out, nil
+func (s *faultStore) EndShared(ctx context.Context, id string) error {
+	return s.run("EndShared", func() error { return s.Memory.EndShared(ctx, id) })
 }
 
 // withFaults puts a faultStore over the test app's store and hands it to f.

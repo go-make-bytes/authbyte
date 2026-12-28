@@ -23,6 +23,7 @@ import (
 	"azugo.io/azugo"
 	corehttp "azugo.io/core/http"
 	"github.com/valyala/fasthttp"
+	"go.uber.org/zap"
 	"golang.org/x/net/idna"
 )
 
@@ -476,7 +477,11 @@ func (r *router) appCodeExchange(ctx *azugo.Context, app registry.SignInClient) 
 		return
 	}
 
-	r.answerAppToken(ctx, app, sess, scopes, refresh)
+	minted, ok := r.mintAppToken(ctx, app, sess, scopes)
+	if !ok {
+		return
+	}
+	r.answerAppToken(ctx, app, sess, scopes, minted, refresh)
 }
 
 // appRefresh renews an AI app's connection: its refresh token is good once, and
@@ -541,11 +546,36 @@ func (r *router) appRefresh(ctx *azugo.Context, app registry.SignInClient) {
 		return
 	}
 
-	// Then the token is claimed in one step: of two refreshes with it at once,
-	// one gets it and the other hears invalid_grant (or, if the first has already
-	// marked it used, ends the connection), so a token raced by its thief never
-	// forks the connection into two live chains.
-	claimed, err := r.Session().TakeRefresh(ctx, key)
+	// Whatever can fail comes before the token is spent, so that a renewal the
+	// app is told to try again still has its token: the access token is made and
+	// the next grant kept, which nobody holds yet.
+	minted, ok := r.mintAppToken(ctx, app, sess, scopes)
+	if !ok {
+		return
+	}
+	next := randomToken(refreshTokenBytes)
+	nextKey := refreshKey(next)
+	if err := r.Session().SaveRefresh(ctx, nextKey, &session.RefreshGrant{
+		SessionID: grant.SessionID,
+		ClientID:  app.ClientID,
+	}, sess.ExpiresAt); err != nil {
+		refusing(ctx, reasonStore)
+		storeRefusal(ctx, err)
+
+		return
+	}
+
+	// The one step that spends the token: marking it used, on condition that it
+	// is still kept, answers what it was before. Of two refreshes with it at once,
+	// one marks it first and the other finds it used, which ends the connection,
+	// so a token raced by its thief never forks into two live chains. A reply
+	// lost here leaves the token used: taking the mark back could revive a token
+	// another request has spent.
+	prior, err := r.Session().RotateRefresh(ctx, key, &session.RefreshGrant{
+		SessionID: grant.SessionID,
+		ClientID:  app.ClientID,
+		Rotated:   true,
+	})
 	if err != nil {
 		if !errors.Is(err, session.ErrNotFound) {
 			refusing(ctx, reasonStore)
@@ -558,34 +588,16 @@ func (r *router) appRefresh(ctx *azugo.Context, app registry.SignInClient) {
 
 		return
 	}
-	if claimed.Rotated || claimed.SessionID != grant.SessionID {
+	if prior.Rotated || prior.SessionID != grant.SessionID {
 		refusing(ctx, reasonReused)
 		r.reusedRefresh(ctx, grant.SessionID, sess, key)
 
 		return
 	}
 
-	next := randomToken(refreshTokenBytes)
-	nextKey := refreshKey(next)
-	if err := r.Session().SaveRefresh(ctx, nextKey, &session.RefreshGrant{
-		SessionID: grant.SessionID,
-		ClientID:  app.ClientID,
-	}, sess.ExpiresAt); err != nil {
-		refusing(ctx, reasonStore)
-		storeRefusal(ctx, err)
-
-		return
-	}
-	if err := r.Session().SaveRefresh(ctx, key, &session.RefreshGrant{
-		SessionID: grant.SessionID,
-		ClientID:  app.ClientID,
-		Rotated:   true,
-	}, sess.ExpiresAt); err != nil {
-		refusing(ctx, reasonStore)
-		storeRefusal(ctx, err)
-
-		return
-	}
+	// Past that step nothing refuses the app a connection that still stands. The
+	// session's note of its current grant only serves to remove it when the
+	// connection ends, and a grant without its session renews nothing.
 	sess.RefreshKey = nextKey
 	if err := r.Session().ReplaceSession(ctx, grant.SessionID, sess); err != nil {
 		if errors.Is(err, session.ErrNotFound) {
@@ -594,13 +606,10 @@ func (r *router) appRefresh(ctx *azugo.Context, app registry.SignInClient) {
 
 			return
 		}
-		refusing(ctx, reasonStore)
-		storeRefusal(ctx, err)
-
-		return
+		ctx.Log().Warn("a renewed connection's session does not name its new refresh grant", zap.Error(err))
 	}
 
-	r.answerAppToken(ctx, app, sess, scopes, next)
+	r.answerAppToken(ctx, app, sess, scopes, minted, next)
 }
 
 // reusedRefresh answers a refresh token presented after it was used: the
@@ -765,9 +774,10 @@ func (r *router) findConnection(ctx *azugo.Context, tenant, assistant, connectio
 	return "", nil, true
 }
 
-// answerAppToken mints and answers an AI app's token: the person's, through the
-// assistant, for the app's one resource, with the lowest assurance.
-func (r *router) answerAppToken(ctx *azugo.Context, app registry.SignInClient, sess *session.Session, scopes []string, refresh string) {
+// mintAppToken mints an AI app's token: the person's, through the assistant, for
+// the app's one resource, with the lowest assurance. ok is false when it could
+// not, and the answer is then written.
+func (r *router) mintAppToken(ctx *azugo.Context, app registry.SignInClient, sess *session.Session, scopes []string) (*response.Token, bool) {
 	tok, exp, err := r.Issuer().IssueApp(issuer.AppTokenInput{
 		Subject:     sess.Subject,
 		Audience:    app.Audience,
@@ -783,18 +793,24 @@ func (r *router) answerAppToken(ctx *azugo.Context, app registry.SignInClient, s
 	if err != nil {
 		ctx.Error(err)
 
-		return
+		return nil, false
 	}
 
+	return &response.Token{
+		AccessToken: tok,
+		TokenType:   tokenTypeBearer,
+		ExpiresIn:   exp,
+		Scope:       nonEmptyScope(scopes),
+	}, true
+}
+
+// answerAppToken answers an AI app the token minted for it, with its refresh
+// token, and records the issue.
+func (r *router) answerAppToken(ctx *azugo.Context, app registry.SignInClient, sess *session.Session, scopes []string, minted *response.Token, refresh string) {
 	r.Audit().UserTokenIssued(ctx, sess.Subject, identity.LoALow, identity.LoginAssistant, app.Audience, scopes)
 
-	ctx.JSON(&response.Token{
-		AccessToken:  tok,
-		TokenType:    tokenTypeBearer,
-		ExpiresIn:    exp,
-		RefreshToken: refresh,
-		Scope:        nonEmptyScope(scopes),
-	})
+	minted.RefreshToken = refresh
+	ctx.JSON(minted)
 }
 
 // nonEmptyScope is an AI app's answered scope: its boxes joined, or absent

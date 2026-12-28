@@ -581,6 +581,14 @@ func (r *router) establishSession(ctx *azugo.Context, flow *session.Flow, id ide
 // written.
 func (r *router) saveSignedIn(ctx *azugo.Context, client, sid string, sess *session.Session) (string, bool) {
 	shared, end, err := r.joinShared(ctx, sess)
+	if errors.Is(err, errSharedUnended) {
+		// An outage, not a sign-in refused: started again once the store
+		// answers, it ends what is left and goes through.
+		r.cannotStart(ctx, fasthttp.StatusServiceUnavailable, pkerrors.NewProblem("err:upstream:unavailable",
+			pkerrors.WithStatus(fasthttp.StatusServiceUnavailable)), "")
+
+		return "", false
+	}
 	if err != nil {
 		ctx.Error(err)
 

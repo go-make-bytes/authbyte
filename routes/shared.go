@@ -80,6 +80,26 @@ func (r *router) readShared(ctx *azugo.Context) (string, *session.Shared, error)
 	return id, sh, nil
 }
 
+// sharedCookieValue is the shared session's id and secret as the browser's
+// cookie holds them; ok is false when it holds none, and a malformed cookie is
+// cleared.
+func sharedCookieValue(ctx *azugo.Context) (id, secret string, ok bool) {
+	v := readCookie(ctx, sharedCookie)
+	if v == "" {
+		return "", "", false
+	}
+
+	id, secret, ok = strings.Cut(v, ".")
+	if !ok || len(id) != base64.RawURLEncoding.EncodedLen(sharedIDBytes) ||
+		len(secret) != base64.RawURLEncoding.EncodedLen(sharedSecretBytes) {
+		clearCookie(ctx, sharedCookie)
+
+		return "", "", false
+	}
+
+	return id, secret, true
+}
+
 // cookieShared is the shared session the browser's cookie names by its id,
 // whatever secret the cookie holds, and whether that secret is the current one.
 // Only the current secret signs anybody in (readShared). A cookie holding a
@@ -87,24 +107,22 @@ func (r *router) readShared(ctx *azugo.Context) (string, *session.Shared, error)
 // still names the session to be ended: by the browser's sign-out, or by another
 // person's sign-in. A sign-in of the same person joins it, without the ways
 // proved before (joinShared).
+//
+// The cookie of a session that is gone is cleared, unless app sessions are still
+// listed under it: a sign-out that could not end them all, which the browser's
+// next one finishes by the id the cookie holds.
 func (r *router) cookieShared(ctx *azugo.Context) (string, *session.Shared, bool, error) {
-	v := readCookie(ctx, sharedCookie)
-	if v == "" {
-		return "", nil, false, nil
-	}
-
-	id, secret, ok := strings.Cut(v, ".")
-	if !ok || len(id) != base64.RawURLEncoding.EncodedLen(sharedIDBytes) ||
-		len(secret) != base64.RawURLEncoding.EncodedLen(sharedSecretBytes) {
-		clearCookie(ctx, sharedCookie)
-
+	id, secret, ok := sharedCookieValue(ctx)
+	if !ok {
 		return "", nil, false, nil
 	}
 
 	sh, err := r.Session().LoadShared(ctx, id)
 	if err != nil {
 		if errors.Is(err, session.ErrNotFound) {
-			clearCookie(ctx, sharedCookie)
+			if apps, err := r.Session().SharedApps(ctx, id); err == nil && len(apps) == 0 {
+				clearCookie(ctx, sharedCookie)
+			}
 
 			return "", nil, false, nil
 		}
@@ -237,7 +255,7 @@ func (r *router) answerFromShared(ctx *azugo.Context, req *authorizeRequest) (an
 	// is not answered, and the session made for it is ended here, the request
 	// going on as without a shared session.
 	if !r.sharedLive(ctx, id) {
-		r.endAppSession(ctx, sid)
+		_, _ = r.endAppSession(ctx, sid)
 
 		return false
 	}
@@ -282,7 +300,13 @@ func (r *router) answerFromShared(ctx *azugo.Context, req *authorizeRequest) (an
 // joinShared makes a completed sign-in the browser's shared session: the same
 // person's gains the way and a new secret, its end moving only as Shared.Keep
 // says; anyone else's is ended with the app sessions signed in under it, and a
-// new one is made. It answers the shared session's id and the end of the way just
+// new one is made. Where the cookie names a session already gone, what an
+// unfinished sign-out left listed under it is ended first.
+//
+// The new cookie takes the place of the only thing that names the old session
+// and its list. So where the store cannot say what the cookie names, or cannot
+// end all of what has to go, the error is errSharedUnended: the sign-in is not
+// made, the cookie stays, and trying again ends what is left. It answers the shared session's id and the end of the way just
 // kept, for the sign-in's own app session, and sets the cookie.
 func (r *router) joinShared(ctx *azugo.Context, sess *session.Session) (string, time.Time, error) {
 	now := clock()
@@ -299,12 +323,21 @@ func (r *router) joinShared(ctx *azugo.Context, sess *session.Session) (string, 
 	// The session the cookie names, whatever secret it holds: a sign-in of its
 	// person joins it, since it left the browser before the answer of the sign-in
 	// that replaced the secret arrived, and gets the current one.
-	id, sh, current, _ := r.cookieShared(ctx)
+	id, sh, current, err := r.cookieShared(ctx)
+	if err != nil {
+		return "", time.Time{}, errSharedUnended
+	}
 	switch {
 	case sh == nil:
+		if old, _, ok := sharedCookieValue(ctx); ok {
+			if err := r.endListed(ctx, old, "", endedSignOut, false, 0); err != nil {
+				return "", time.Time{}, errSharedUnended
+			}
+		}
 	case sh.Subject != sess.Subject:
-		// A failure is logged there; the sign-in of the new person goes on.
-		_ = r.endShared(ctx, id, sh.Subject, endedAnotherPerson)
+		if err := r.finishShared(ctx, id, sh.Subject, endedAnotherPerson); err != nil {
+			return "", time.Time{}, errSharedUnended
+		}
 	case !sh.Expired(now):
 		sh.SecretHash = sharedSecretHash(secret)
 		if !current {
@@ -325,7 +358,10 @@ func (r *router) joinShared(ctx *azugo.Context, sess *session.Session) (string, 
 
 			return id, sh.Ways[len(sh.Ways)-1].Ends, nil
 		}
-		// Ended while this sign-in completed: a new one below.
+		// Ended while this sign-in completed: what that left, then a new one below.
+		if err := r.endListed(ctx, id, "", endedSignOut, false, 0); err != nil {
+			return "", time.Time{}, errSharedUnended
+		}
 	}
 
 	id = randomToken(sharedIDBytes)
@@ -374,15 +410,15 @@ func (r *router) recordRedeemed(ctx *azugo.Context, shared, client, sid string) 
 	if err != nil {
 		return err
 	}
-	// Read again: a sign-out that took the list before the record was written has
-	// not ended sid.
+	// Read again: a sign-out that read the list before sid was written there has
+	// not ended it, and has removed the shared session before reading.
 	if _, err := r.Session().LoadShared(ctx, shared); err != nil {
 		return err
 	}
 	if previous == "" || previous == sid {
 		return nil
 	}
-	if r.endAppSession(ctx, previous) {
+	if _, err := r.endAppSession(ctx, previous); err == nil {
 		if err := r.Session().SharedAppEnded(ctx, shared, previous); err != nil {
 			ctx.Log().Warn("an ended app session stays listed under its shared session", zap.Error(err))
 		}
@@ -399,48 +435,153 @@ func (r *router) sharedLive(ctx *azugo.Context, id string) bool {
 	return err == nil
 }
 
+// errSharedUnended is a sign-in refused because the store could not end, or
+// could not say, what the browser's cookie names.
+var errSharedUnended = errors.New("the browser's earlier shared session could not be ended")
+
 // endShared ends the shared session id of subject and every app session signed
-// in under it, with their refresh grants, so no app renews from this moment. Of
-// two ends at once, the one that took the list ends the sessions and records the
-// end, with how many it ended; one already gone ends nothing. The error is the
-// store's, when the session could not be ended.
-func (r *router) endShared(ctx *azugo.Context, id, subject, reason string) error {
+// in under it, with their refresh grants, for an app that has just ended its own
+// session under it; the recorded end counts already with the rest. Of two ends at
+// once, the one that removed the record ends the listed sessions; the other
+// records only what its caller had ended. The error is the store's, when the
+// session or an app session under it could not be ended: what is left stays
+// listed, and the next sign-out or sign-in of the browser whose cookie names it
+// ends it.
+func (r *router) endShared(ctx *azugo.Context, id, subject, reason string, already int) error {
 	if id == "" {
 		return nil
 	}
 
-	apps, err := r.Session().EndShared(ctx, id)
+	removed, err := r.removeShared(ctx, id)
 	if err != nil {
-		if errors.Is(err, session.ErrNotFound) {
-			return nil
+		return err
+	}
+	if !removed {
+		// Another end took the record; what the caller ended is still its to
+		// count, as no other call will find it live.
+		if already > 0 {
+			r.Audit().SharedSessionEnded(ctx, subject, reason, already)
 		}
-		ctx.Log().Warn("a shared session, or the app sessions under it, could not be ended", zap.Error(err))
+
+		return nil
+	}
+
+	return r.endListed(ctx, id, subject, reason, true, already)
+}
+
+// finishShared ends the shared session id of subject, which the browser's cookie
+// names, and everything listed under it, also what an earlier end left there.
+func (r *router) finishShared(ctx *azugo.Context, id, subject, reason string) error {
+	removed, err := r.removeShared(ctx, id)
+	if err != nil {
+		return err
+	}
+
+	return r.endListed(ctx, id, subject, reason, removed, 0)
+}
+
+// signOutShared is the browser's sign-out of the shared session its cookie
+// names. It also ends what an earlier sign-out left listed under a session
+// whose record is already gone.
+func (r *router) signOutShared(ctx *azugo.Context, id string) error {
+	subject := ""
+	sh, err := r.Session().LoadShared(ctx, id)
+	switch {
+	case err == nil:
+		subject = sh.Subject
+	case !errors.Is(err, session.ErrNotFound):
+		ctx.Log().Warn("the shared session could not be read", zap.Error(err))
 
 		return err
 	}
-	for _, sid := range apps {
-		r.endAppSession(ctx, sid)
+
+	return r.finishShared(ctx, id, subject, endedSignOut)
+}
+
+// removeShared removes the shared session's record, so that nothing is answered
+// from it and no redeem stands under it. removed is false when it was gone.
+func (r *router) removeShared(ctx *azugo.Context, id string) (removed bool, err error) {
+	err = r.Session().EndShared(ctx, id)
+	if errors.Is(err, session.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		ctx.Log().Warn("a shared session could not be ended", zap.Error(err))
+
+		return false, err
 	}
 
-	r.Audit().SharedSessionEnded(ctx, subject, reason, len(apps))
+	return true, nil
+}
 
-	return nil
+// endListed ends the app sessions listed under the shared session id, whose
+// record is gone, and takes each out of the list only once it has ended. The end
+// is recorded by the caller that removed the record, and by any other that ended
+// a session still live, with how many this call ended itself, besides the
+// already the caller ended before. Two ends at once may each record a part: each
+// session is counted by one of them.
+func (r *router) endListed(ctx *azugo.Context, id, subject, reason string, removed bool, already int) error {
+	apps, err := r.Session().SharedApps(ctx, id)
+	if err != nil {
+		ctx.Log().Warn("the app sessions under a shared session could not be read", zap.Error(err))
+		if removed {
+			r.Audit().SharedSessionEnded(ctx, subject, reason, already)
+		}
+
+		return err
+	}
+
+	ended := 0
+	var failed error
+	for field, sid := range apps {
+		sess, err := r.endAppSession(ctx, sid)
+		if err != nil {
+			failed = err
+
+			continue
+		}
+		if err := r.Session().DropSharedApp(ctx, id, field, sid); err != nil {
+			ctx.Log().Warn("an ended app session stays listed under its shared session", zap.Error(err))
+			failed = err
+		}
+		if sess != nil {
+			ended++
+			if subject == "" {
+				subject = sess.Subject
+			}
+		}
+	}
+
+	if removed || ended > 0 {
+		r.Audit().SharedSessionEnded(ctx, subject, reason, already+ended)
+	}
+
+	return failed
 }
 
 // endAppSession ends one app session and its refresh grant: the app's next
-// refresh is refused. It answers whether the session is known to have ended.
-func (r *router) endAppSession(ctx *azugo.Context, sid string) bool {
+// refresh is refused. It answers the session as it was, nil when this call did
+// not end it or it could not be read, and the store's error when it is not known to have
+// ended.
+func (r *router) endAppSession(ctx *azugo.Context, sid string) (*session.Session, error) {
 	sess, err := r.Session().LoadSession(ctx, sid)
-	if err == nil && sess.RefreshKey != "" {
+	if err != nil {
+		sess = nil
+	}
+	if sess != nil && sess.RefreshKey != "" {
 		if err := r.Session().DeleteRefresh(ctx, sess.RefreshKey); err != nil {
 			ctx.Log().Warn("an app session's refresh grant could not be removed", zap.Error(err))
 		}
 	}
-	if err := r.Session().DeleteSession(ctx, sid); err != nil {
+	err = r.Session().DeleteSession(ctx, sid)
+	if errors.Is(err, session.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
 		ctx.Log().Warn("an app session could not be ended", zap.Error(err))
 
-		return false
+		return nil, err
 	}
 
-	return true
+	return sess, nil
 }

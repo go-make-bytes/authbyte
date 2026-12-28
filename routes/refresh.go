@@ -12,6 +12,7 @@ import (
 	"azugo.io/azugo"
 	corehttp "azugo.io/core/http"
 	"github.com/valyala/fasthttp"
+	"go.uber.org/zap"
 )
 
 // refreshTokenBytes is the size of a refresh token's random value.
@@ -197,15 +198,21 @@ func (r *router) revoke(ctx *azugo.Context) {
 	}
 
 	// The session first: once it is gone the grant renews nothing.
-	if err := r.Session().DeleteSession(ctx, grant.SessionID); err != nil {
+	// Gone since it was read is ended all the same, by whoever counts it.
+	ended := 1
+	err = r.Session().DeleteSession(ctx, grant.SessionID)
+	if errors.Is(err, session.ErrNotFound) {
+		ended, err = 0, nil
+	}
+	if err != nil {
 		storeRefusal(ctx, err)
 
 		return
 	}
+	// A failure is no refusal: the grant renews nothing, and a revoke tried again
+	// would find the session gone and end nothing more.
 	if err := r.Session().DeleteRefresh(ctx, key); err != nil {
-		storeRefusal(ctx, err)
-
-		return
+		ctx.Log().Warn("an ended session's refresh grant could not be removed", zap.Error(err))
 	}
 	// One sign-out signs the person out of every app: the browser's shared
 	// session it came from ends, and every app session signed in under it, so
@@ -213,7 +220,7 @@ func (r *router) revoke(ctx *azugo.Context) {
 	// the app revoked, so a session discarded after a failed ID token check ends
 	// them too, the reading that fails closed.
 	// The session asked about has ended; a failure past it is logged there.
-	_ = r.endShared(ctx, sess.Shared, sess.Subject, endedSignOut)
+	_ = r.endShared(ctx, sess.Shared, sess.Subject, endedSignOut, ended)
 
 	r.Audit().SessionEnded(ctx, sess.Subject, sess.LoginMethod)
 	ctx.StatusCode(fasthttp.StatusOK)

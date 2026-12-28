@@ -149,28 +149,37 @@ type SessionStore interface {
 	// session.ErrNotFound when that session has ended.
 	ReplaceSession(ctx context.Context, sid string, sess *session.Session) error
 	LoadSession(ctx context.Context, sid string) (*session.Session, error)
+	// DeleteSession ends a session: session.ErrNotFound when there was none to
+	// end. Of two callers at once, only one is answered nil.
 	DeleteSession(ctx context.Context, sid string) error
 	// SaveRefresh keeps a refresh grant under key until expiresAt.
 	SaveRefresh(ctx context.Context, key string, g *session.RefreshGrant, expiresAt time.Time) error
 	LoadRefresh(ctx context.Context, key string) (*session.RefreshGrant, error)
-	// TakeRefresh loads and deletes a refresh grant in one step: of two callers
-	// presenting one refresh token at once, only one gets it.
-	TakeRefresh(ctx context.Context, key string) (*session.RefreshGrant, error)
+	// RotateRefresh writes g over the grant kept under key and answers the one
+	// that was there, in one step, keeping its end: session.ErrNotFound, with
+	// nothing written, when there is none. Of two callers at once, only one is
+	// answered the grant as it was.
+	RotateRefresh(ctx context.Context, key string, g *session.RefreshGrant) (*session.RefreshGrant, error)
 	DeleteRefresh(ctx context.Context, key string) error
 	// CreateShared stores a browser's new shared session until its ExpiresAt;
 	// ReplaceShared writes over a live one only, session.ErrNotFound when it has
 	// ended. PutSharedApp records an app session signed in under it, answering
 	// the one the same client had there before; EndShared removes the shared
-	// session and answers its app sessions by client, once: session.ErrNotFound
+	// session's record and leaves its list of app sessions: session.ErrNotFound
 	// when it had already ended.
 	CreateShared(ctx context.Context, id string, sh *session.Shared) error
 	ReplaceShared(ctx context.Context, id string, sh *session.Shared) error
 	LoadShared(ctx context.Context, id string) (*session.Shared, error)
 	PutSharedApp(ctx context.Context, id, client, sid string, until time.Time) (string, error)
 	// SharedAppEnded drops from the list a replaced app session that has been
-	// ended. Until then EndShared answers it with the others.
+	// ended. Until then SharedApps answers it with the others.
 	SharedAppEnded(ctx context.Context, id, sid string) error
-	EndShared(ctx context.Context, id string) (map[string]string, error)
+	EndShared(ctx context.Context, id string) error
+	// SharedApps answers the list, empty when there is none: the app session ids
+	// by client, a replaced one not yet ended under session.EndingApp and its id.
+	// DropSharedApp takes one entry out only while it still names sid.
+	SharedApps(ctx context.Context, id string) (map[string]string, error)
+	DropSharedApp(ctx context.Context, id, field, sid string) error
 	// AddConnection keeps an AI app's connection in its assistant's index, by
 	// workspace and assistant, until until; Connections answers the index's live
 	// ones; RemoveConnection takes one out, and is no error when it is gone.
