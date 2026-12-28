@@ -665,6 +665,8 @@ sign_in_clients:
 func TestAMissingOperatorMarkStopsTheStart(t *testing.T) {
 	t.Setenv("SERVICE_CLIENT_REGISTRY", methodsRegistry)
 	t.Setenv("SIGN_IN_OPERATOR_MARK_FILE", filepath.Join(t.TempDir(), "absent.svg"))
+	// The file is missing on purpose: the start is not to wait for it.
+	t.Setenv("SECRET_FILE_WAIT", "0")
 	app := authbytecore.TestApp(t)
 	app.SetSessionStore(sessiontest.NewMemory())
 

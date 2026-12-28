@@ -198,9 +198,15 @@ func TestTwoAppsSigningOutAtOnceEndEverythingOnce(t *testing.T) {
 		a.ended(t, mem)
 	}
 
-	ended := events.sharedEnded()
-	qt.Assert(t, qt.HasLen(ended, 1))
-	qt.Check(t, qt.Equals(ended[0].Attributes["sessions"], 3))
+	// Each sign-out records what it ended itself: one event or two, three
+	// sessions between them.
+	total := 0
+	for _, e := range events.sharedEnded() {
+		n, ok := e.Attributes["sessions"].(int)
+		qt.Assert(t, qt.IsTrue(ok))
+		total += n
+	}
+	qt.Check(t, qt.Equals(total, 3))
 }
 
 // racingStore is the session store with a sign-out that lands while a code is

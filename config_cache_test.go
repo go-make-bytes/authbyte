@@ -45,6 +45,9 @@ func TestTheSessionStorePasswordIsReadFromAFile(t *testing.T) {
 // A password file that is named but missing or empty stops the start: read as
 // "not set", the store would connect without its password and be refused.
 func TestAMissingOrEmptySessionStorePasswordFileStopsTheStart(t *testing.T) {
+	// The file is missing or empty on purpose: the start is not to wait for it.
+	t.Setenv("SECRET_FILE_WAIT", "0")
+
 	t.Run("missing", func(t *testing.T) {
 		t.Setenv("CACHE_PASSWORD_FILE", filepath.Join(t.TempDir(), "not-written-yet"))
 

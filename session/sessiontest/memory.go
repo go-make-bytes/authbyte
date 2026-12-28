@@ -193,7 +193,11 @@ func (m *Memory) LoadSession(_ context.Context, sid string) (*session.Session, e
 func (m *Memory) DeleteSession(_ context.Context, sid string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	e, ok := m.entries["sess:"+sid]
 	delete(m.entries, "sess:"+sid)
+	if !ok || !m.live(e) {
+		return session.ErrNotFound
+	}
 
 	return nil
 }
@@ -218,13 +222,28 @@ func (m *Memory) LoadRefresh(_ context.Context, key string) (*session.RefreshGra
 	return &g, nil
 }
 
-func (m *Memory) TakeRefresh(_ context.Context, key string) (*session.RefreshGrant, error) {
-	var g session.RefreshGrant
-	if err := m.get("refresh:"+key, &g, true); err != nil {
+// RotateRefresh writes g over a grant that exists, keeping its end, and answers
+// the one that was there.
+func (m *Memory) RotateRefresh(_ context.Context, key string, g *session.RefreshGrant) (*session.RefreshGrant, error) {
+	b, err := json.Marshal(g)
+	if err != nil {
 		return nil, err
 	}
 
-	return &g, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	e, ok := m.entries["refresh:"+key]
+	if !ok || !m.live(e) {
+		return nil, session.ErrNotFound
+	}
+	prior := &session.RefreshGrant{}
+	if err := json.Unmarshal(e.value, prior); err != nil {
+		return nil, err
+	}
+	m.entries["refresh:"+key] = entry{value: b, expires: e.expires}
+
+	return prior, nil
 }
 
 func (m *Memory) DeleteRefresh(_ context.Context, key string) error {
@@ -340,6 +359,32 @@ func (m *Memory) SharedAppEnded(_ context.Context, id, sid string) error {
 	return nil
 }
 
+// DropSharedApp takes the entry field out of the list while it still names sid.
+func (m *Memory) DropSharedApp(_ context.Context, id, field, sid string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	e, ok := m.entries["shared-apps:"+id]
+	if !ok || !m.live(e) {
+		return nil
+	}
+	apps := map[string]string{}
+	if err := json.Unmarshal(e.value, &apps); err != nil {
+		return err
+	}
+	if apps[field] != sid {
+		return nil
+	}
+	delete(apps, field)
+	b, err := json.Marshal(apps)
+	if err != nil {
+		return err
+	}
+	m.entries["shared-apps:"+id] = entry{value: b, expires: e.expires}
+
+	return nil
+}
+
 func (m *Memory) SharedApps(_ context.Context, id string) (map[string]string, error) {
 	apps := map[string]string{}
 	if err := m.get("shared-apps:"+id, &apps, false); err != nil && !errors.Is(err, session.ErrNotFound) {
@@ -349,25 +394,18 @@ func (m *Memory) SharedApps(_ context.Context, id string) (map[string]string, er
 	return apps, nil
 }
 
-func (m *Memory) EndShared(_ context.Context, id string) (map[string]string, error) {
+// EndShared removes the shared session's record; its list of app sessions stays.
+func (m *Memory) EndShared(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	e, ok := m.entries["shared:"+id]
 	delete(m.entries, "shared:"+id)
 	if !ok || !m.live(e) {
-		return nil, session.ErrNotFound
+		return session.ErrNotFound
 	}
 
-	apps := map[string]string{}
-	if e, ok := m.entries["shared-apps:"+id]; ok && m.live(e) {
-		if err := json.Unmarshal(e.value, &apps); err != nil {
-			return nil, err
-		}
-	}
-	delete(m.entries, "shared-apps:"+id)
-
-	return apps, nil
+	return nil
 }
 
 // connections is an index as the real store keeps it: each connection by its

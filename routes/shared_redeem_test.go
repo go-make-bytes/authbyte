@@ -71,7 +71,7 @@ func (s *endingStore) LoadShared(ctx context.Context, id string) (*session.Share
 	end := s.armed && s.reads == 2
 	s.mu.Unlock()
 	if end {
-		_, _ = s.EndShared(ctx, id)
+		_ = s.EndShared(ctx, id)
 	}
 
 	return s.Memory.LoadShared(ctx, id)

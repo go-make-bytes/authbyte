@@ -22,7 +22,8 @@ type sharedStore interface {
 	PutSharedApp(ctx context.Context, id, client, sid string, until time.Time) (string, error)
 	SharedAppEnded(ctx context.Context, id, sid string) error
 	SharedApps(ctx context.Context, id string) (map[string]string, error)
-	EndShared(ctx context.Context, id string) (map[string]string, error)
+	DropSharedApp(ctx context.Context, id, field, sid string) error
+	EndShared(ctx context.Context, id string) error
 }
 
 // bothSharedStores runs check over the in-memory store and, with
@@ -43,7 +44,7 @@ func aShared(subject string) *session.Shared {
 }
 
 // A shared session is made once, read back, replaced only while it lives, and
-// ended with its list of app sessions.
+// its end leaves the list of its app sessions for the caller to end.
 func TestASharedSessionLivesAndEnds(t *testing.T) {
 	bothSharedStores(t, func(t *testing.T, s sharedStore) {
 		ctx := context.Background()
@@ -62,22 +63,21 @@ func TestASharedSessionLivesAndEnds(t *testing.T) {
 
 		_, err = s.PutSharedApp(ctx, "one", "app", "sid-1", sh.ExpiresAt)
 		qt.Check(t, qt.IsNil(err))
-		apps, err := s.EndShared(ctx, "one")
-		qt.Assert(t, qt.IsNil(err))
-		qt.Check(t, qt.DeepEquals(apps, map[string]string{"app": "sid-1"}))
+		qt.Assert(t, qt.IsNil(s.EndShared(ctx, "one")))
 		_, err = s.LoadShared(ctx, "one")
 		qt.Check(t, qt.ErrorIs(err, session.ErrNotFound))
-		apps, err = s.SharedApps(ctx, "one")
+		apps, err := s.SharedApps(ctx, "one")
 		qt.Check(t, qt.IsNil(err))
-		qt.Check(t, qt.HasLen(apps, 0))
+		qt.Check(t, qt.DeepEquals(apps, map[string]string{"app": "sid-1"}))
 		qt.Check(t, qt.ErrorIs(s.ReplaceShared(ctx, "one", got), session.ErrNotFound))
 	})
 }
 
-// C7 cases 12, 13: a shared session is ended once. Of two ends at once, one takes
-// its list of app sessions and the other is answered that it had ended. An app
-// recorded after the end makes a list of its own, which no end will take: the
-// reason an answer reads the shared session again after recording its app.
+// C7 cases 12, 13: a shared session is ended once. Of two ends at once, one
+// removes the record and the other is answered that it had ended; the list of
+// app sessions stays for both to read. An app recorded after the end is listed,
+// and finds the record gone: the reason an answer reads the shared session again
+// after recording its app.
 func TestASharedSessionEndsOnce(t *testing.T) {
 	bothSharedStores(t, func(t *testing.T, s sharedStore) {
 		ctx := context.Background()
@@ -89,12 +89,11 @@ func TestASharedSessionEndsOnce(t *testing.T) {
 		}
 
 		var mu sync.Mutex
-		var taken []map[string]string
-		gone := 0
+		removed, gone := 0, 0
 		var wg sync.WaitGroup
 		for range 2 {
 			wg.Go(func() {
-				apps, err := s.EndShared(ctx, "one")
+				err := s.EndShared(ctx, "one")
 				mu.Lock()
 				defer mu.Unlock()
 				if errors.Is(err, session.ErrNotFound) {
@@ -103,20 +102,57 @@ func TestASharedSessionEndsOnce(t *testing.T) {
 					return
 				}
 				qt.Check(t, qt.IsNil(err))
-				taken = append(taken, apps)
+				removed++
 			})
 		}
 		wg.Wait()
+		qt.Check(t, qt.Equals(removed, 1))
 		qt.Check(t, qt.Equals(gone, 1))
-		qt.Assert(t, qt.HasLen(taken, 1))
-		qt.Check(t, qt.DeepEquals(taken[0], map[string]string{"a": "sid-a", "b": "sid-b", "c": "sid-c"}))
+		apps, err := s.SharedApps(ctx, "one")
+		qt.Assert(t, qt.IsNil(err))
+		qt.Check(t, qt.DeepEquals(apps, map[string]string{"a": "sid-a", "b": "sid-b", "c": "sid-c"}))
 
-		_, err := s.PutSharedApp(ctx, "one", "late", "sid-late", sh.ExpiresAt)
+		_, err = s.PutSharedApp(ctx, "one", "late", "sid-late", sh.ExpiresAt)
 		qt.Check(t, qt.IsNil(err))
 		_, err = s.LoadShared(ctx, "one")
 		qt.Check(t, qt.ErrorIs(err, session.ErrNotFound))
-		_, err = s.EndShared(ctx, "one")
-		qt.Check(t, qt.ErrorIs(err, session.ErrNotFound))
+		qt.Check(t, qt.ErrorIs(s.EndShared(ctx, "one"), session.ErrNotFound))
+	})
+}
+
+// An entry is taken out of the list only while it names the session given: one a
+// sign-in has written there meanwhile stays. The last one taken out leaves no
+// list.
+func TestAnEntryIsDroppedOnlyWhileItNamesTheSession(t *testing.T) {
+	bothSharedStores(t, func(t *testing.T, s sharedStore) {
+		ctx := context.Background()
+		sh := aShared("sub-anna")
+		qt.Assert(t, qt.IsNil(s.CreateShared(ctx, "one", sh)))
+		for _, sid := range []string{"first", "second"} {
+			_, err := s.PutSharedApp(ctx, "one", "app", sid, sh.ExpiresAt)
+			qt.Assert(t, qt.IsNil(err))
+		}
+		listed := func() map[string]string {
+			apps, err := s.SharedApps(ctx, "one")
+			qt.Assert(t, qt.IsNil(err))
+
+			return apps
+		}
+
+		drop := func(field, sid string) {
+			qt.Assert(t, qt.IsNil(s.DropSharedApp(ctx, "one", field, sid)))
+		}
+
+		// The app's entry names the second session now.
+		drop("app", "first")
+		drop("never", "first")
+		qt.Check(t, qt.DeepEquals(listed(), map[string]string{"app": "second", session.EndingApp + "first": "first"}))
+
+		drop(session.EndingApp+"first", "first")
+		qt.Check(t, qt.DeepEquals(listed(), map[string]string{"app": "second"}))
+		drop("app", "second")
+		qt.Check(t, qt.HasLen(listed(), 0))
+		drop("app", "second")
 	})
 }
 
@@ -194,10 +230,9 @@ func TestAReplacedAppSessionStaysListedUntilItHasEnded(t *testing.T) {
 		qt.Assert(t, qt.IsNil(s.SharedAppEnded(ctx, "one", "never")))
 		// The current session of the app is not an ending one.
 		qt.Assert(t, qt.IsNil(s.SharedAppEnded(ctx, "one", "third")))
-		apps, err := s.EndShared(ctx, "one")
-		qt.Assert(t, qt.IsNil(err))
-		qt.Check(t, qt.DeepEquals(apps, map[string]string{"app": "third", session.EndingApp + "second": "second"}))
+		qt.Assert(t, qt.IsNil(s.EndShared(ctx, "one")))
+		qt.Check(t, qt.DeepEquals(listed(), map[string]string{"app": "third", session.EndingApp + "second": "second"}))
 		qt.Check(t, qt.IsNil(s.SharedAppEnded(ctx, "one", "second")))
-		qt.Check(t, qt.HasLen(listed(), 0))
+		qt.Check(t, qt.DeepEquals(listed(), map[string]string{"app": "third"}))
 	})
 }

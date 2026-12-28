@@ -46,12 +46,14 @@ func Asset(name string) ([]byte, string, bool) {
 // Words are the page's words in one language. {app}, {name} and {operator} are
 // filled in where they appear.
 type Words struct {
-	Self, Language                     string
-	Title, Lead                        string
-	Cancelled, ProviderError, Expired  string
-	NoWays                             string
-	Operator                           string
-	BadTitle, BadLead                  string
+	Self, Language                    string
+	Title, Lead                       string
+	Cancelled, ProviderError, Expired string
+	NoWays                            string
+	Operator                          string
+	BadTitle, BadLead                 string
+	// A sign-in the service could not carry out.
+	UnfinishedTitle, UnfinishedLead    string
 	Organisation                       string
 	HintRedirect, HintMobile, HintScan string
 	// The card read on the provider's page by the provider's own plugin.
@@ -99,6 +101,8 @@ var words = map[string]Words{
 		Operator:          "Sign-in run by {operator} for {app}",
 		BadTitle:          "This sign-in cannot start",
 		BadLead:           "The link that brought you here is not one this sign-in knows. Go back to the app you came from and start again.",
+		UnfinishedTitle:   "The sign-in did not finish",
+		UnfinishedLead:    "The sign-in service cannot finish it right now. Go back to the app you came from and start again in a moment.",
 		Organisation:      "Your organisation’s sign-in",
 		HintRedirect:      "{name} opens your company’s own sign-in page.",
 		HintMobile:        "{name} asks you to approve in its app on your phone.",
@@ -134,6 +138,8 @@ var words = map[string]Words{
 		Operator:          "Pieslēgšanos lietotnei {app} nodrošina {operator}",
 		BadTitle:          "Šo pieslēgšanos nevar sākt",
 		BadLead:           "Saite, kas jūs šeit atveda, šai pieslēgšanai nav zināma. Atgriezieties lietotnē, no kuras nācāt, un sāciet vēlreiz.",
+		UnfinishedTitle:   "Pieslēgšanās netika pabeigta",
+		UnfinishedLead:    "Pieslēgšanās pakalpojums to šobrīd nevar pabeigt. Atgriezieties lietotnē, no kuras nācāt, un pēc brīža sāciet vēlreiz.",
 		Organisation:      "Jūsu organizācijas pieslēgšanās",
 		HintRedirect:      "{name} atver jūsu uzņēmuma pieslēgšanās lapu.",
 		HintMobile:        "{name} lūgs apstiprināt pieslēgšanos lietotnē jūsu tālrunī.",

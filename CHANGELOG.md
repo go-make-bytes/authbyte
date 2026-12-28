@@ -3,6 +3,54 @@
 Notable changes to this service, newest first, per release. This file is written for whoever
 runs the service or integrates against it.
 
+## v0.16.2
+
+**Before you deploy:** nothing must be set in the service. Have the proxy in front send `Strict-Transport-Security` on
+the sign-in address; the service does not send it (README, "Behind a reverse proxy"). A program that passes its own
+session store (`SetSessionStore`) has to change it: add `RotateRefresh(ctx, key, grant)`, which writes the grant over
+the one kept under `key` in one step, keeping its end, and answers what was there (`session.ErrNotFound`, with nothing
+written, when there is none); add `SharedApps(ctx, id)`, the shared session's list of app sessions, empty when there is
+none, and `DropSharedApp(ctx, id, field, sid)`, which takes one entry out only while it still names `sid`; have
+`DeleteSession` answer `session.ErrNotFound` when there was no session to end, so that of two calls at once only one
+answers nil; and change `EndShared` to return only an error and to leave the list in place. `TakeRefresh` is
+no longer called, and `session.Store` no longer has it.
+
+### Fixed
+
+- **A sign-out that could not end every app session says so, and the next one finishes it.** `GET /logout` answers
+  `503` and keeps the cookie while an app session is left to end. Before, it answered as signed out and those sessions
+  ran to their own end, with nothing left to try again with.
+- **A new sign-in in the browser does not leave those sessions behind.** It ends what an unfinished sign-out left, and
+  what another person was signed in to, before the browser gets its new cookie. Where the session store cannot do that,
+  or cannot say what the cookie names, the sign-in is not made: it answers `503`, the cookie stays, and signing in
+  again finishes it. Before, the new cookie replaced the old one and those sessions ran to their own end.
+- **`POST /revoke` still answers `200` where ending more than the app's own session failed.** Another app's session
+  that could not be ended stays listed, and the browser's next sign-out or sign-in ends it; where the shared session
+  itself could not be ended, it goes on until the browser's next sign-out. Where the reply to the ending of the app's
+  own session was lost, the answer is `503` and trying again finds nothing more to end, so the shared session goes on
+  until the browser's sign-out, or its end.
+- **A refresh grant that cannot be removed no longer stops a `/revoke`**: the app's session is gone, so the grant renews
+  nothing, and the shared session and the other apps' sessions are ended as usual. Before, it answered `503` there, and
+  trying again ended nothing more.
+- **The page of a sign-in the service could not finish says so**, and to start again in a moment, not that the link is
+  one it does not know.
+- **The recorded end of a shared session counts the app sessions that this sign-out or sign-in itself ended.** Two at
+  once count each session once between them, and may record it as two events. Sessions already gone by then are not
+  counted.
+- **An AI app's renewal answered `503` can be tried again.** The token is spent in one conditional step, and nothing
+  after that step refuses the renewal. Before, a session store fault part way through could leave the token spent, so
+  that trying again, as `503` asks, was refused or ended the connection. Where the store marked the token used and its
+  reply was lost, trying again still ends the connection. A token used a second time ends the connection as before,
+  also when the two uses arrive at the same moment.
+
+### Changed
+
+- **The start waits for secret files that are not there yet** (`go-platform-kit` v1.20.0). Every file named by a
+  `<NAME>_FILE` variable, `SIGN_IN_OPERATOR_MARK_FILE` among them, has to exist and hold something before the
+  configuration is read; the wait is 30 seconds at most, `SECRET_FILE_WAIT` changes it and `0` turns it off. A file
+  that never comes is read as not set and the start decides as before, only half a minute later. The `health` command
+  never waits.
+
 ## v0.16.1
 
 **Before you deploy:** nothing must be set. `/authorize` requests with `prompt=none` now count against their own

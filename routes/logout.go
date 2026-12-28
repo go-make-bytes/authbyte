@@ -60,20 +60,15 @@ func (r *router) logout(ctx *azugo.Context) {
 
 	// The shared session the browser's cookie names ends with its sign-out, with
 	// every app session signed in under it, and the cookie goes: also where the
-	// cookie holds a secret a later sign-in replaced. Where the store cannot say
-	// or cannot end it, nobody is told they are signed out: the cookie stays, and
-	// trying again ends it. An app session whose own end the store then refuses
-	// is logged, and lasts to its end.
-	id, sh, _, err := r.cookieShared(ctx)
-	if err == nil && sh != nil {
-		err = r.endShared(ctx, id, sh.Subject, endedSignOut)
-	}
-	if err != nil {
-		r.signOutUnfinished(ctx)
+	// cookie holds a secret a later sign-in replaced. Where the store cannot say,
+	// or cannot end the session or an app session under it, nobody is told they
+	// are signed out: the cookie stays, and trying again ends what is left.
+	if id, _, ok := sharedCookieValue(ctx); ok {
+		if err := r.signOutShared(ctx, id); err != nil {
+			r.signOutUnfinished(ctx)
 
-		return
-	}
-	if sh != nil {
+			return
+		}
 		clearCookie(ctx, sharedCookie)
 	}
 

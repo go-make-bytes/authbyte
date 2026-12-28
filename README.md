@@ -182,7 +182,7 @@ Endpoints are registered in [`routes/router.go`](routes/router.go). The two opti
 | `GET /callback` | Handle the identity-provider redirect: exchange the code, read claims, resolve the person, establish a session, mint a single-use app authorization code. A program passing several providers serves one such path per provider, each accepting only the answers to sign-ins sent to its own provider | state-verified (path configurable) |
 | `GET /logout` | The browser's leg of a sign-out (`client_id`, `redirect_uri`, optional `login_method`): send the browser to `redirect_uri`, which must be on the client's `post_logout_redirect_uris` (a sign-in return is not a sign-out landing). For a method listed as federated — the eParaksts profile's methods, or `OIDC_UPSTREAM_METHODS_FEDERATED` for a generic provider — it goes through the identity provider's logout first, so the session the provider keeps in the browser ends too; any other method signs out locally and leaves the provider's session alone. It takes no value naming a session: the client ends its own with `POST /revoke` first. The browser's single sign-on cookie, when it holds one, ends that shared session and every session signed in under it, and is cleared. When the store cannot carry the sign-out out, the answer is `503`: a page saying it did not finish (`err:upstream:unavailable` to a request that does not ask for HTML), with no redirect and the cookie kept, and trying again ends the session. A store that fails between the steps of one sign-out can leave an app session running to its own end | anonymous (`redirect_uri` allowlisted) |
 | `POST /token` | OAuth token endpoint — `authorization_code` \| `client_credentials` (optional `tenant=<id>`: a service account acting for the organisation it is a member of) \| `refresh_token` (with the `client_id` the token was issued to) \| `urn:ietf:params:oauth:grant-type:token-exchange`. A parameter given more than once, `resource` excepted, is refused before anything is read from it (`422` naming the parameter, or the word `parameter` for one it does not read; `400` `invalid_request` to an AI app). Every hop requires a valid DPoP proof. A code exchange the session store cannot answer is `503 err:upstream:unavailable`, as a renewal's is; an unknown or used code stays `401`. The code may be spent by then, so the person signs in again. A confidential client proves itself at every grant with its secret, by HTTP Basic (`client_secret_basic`) or in the form (`client_secret_post`), never both in one request, and at the code exchange before the code is spent; a public client sends none. A person in several organisations is answered `memberships` (each organisation's `tenant` id and `name`) at the code exchange and at every refresh, chosen or not, beside the unchanged `tenants`; a person in one organisation gets neither | PKCE / client secret / refresh token + client + session key / subject token — all + DPoP |
-| `POST /revoke` | End a session server to server ([RFC 7009]): `token` (the refresh token), `client_id`, optional `token_type_hint` (ignored). `200` when ended or when the token is unknown; `401` for another client's token, a proof of another key, or a confidential client without its secret; `503` when the store cannot be read, an AI app's revoke too, or the proof's replay check cannot be answered | the session's own client (its secret, when confidential) + its DPoP key |
+| `POST /revoke` | End a session server to server ([RFC 7009]): `token` (the refresh token), `client_id`, optional `token_type_hint` (ignored). `200` when ended or when the token is unknown; `401` for another client's token, a proof of another key, or a confidential client without its secret; `503` when the store cannot be read, an AI app's revoke too, when the session cannot be ended, or the proof's replay check cannot be answered | the session's own client (its secret, when confidential) + its DPoP key |
 | `GET /identity` | The internal identity plus `loa`, `login_method` and, to a token of a client whose row says `signing: true`, the signing flows that method permits. A token for any enabled sign-in client's audience is accepted | valid user token (DPoP) |
 | `POST /identity/persons` | Register a person before their first login: the identity code (any spelling; stored canonical) and the name create the person row with a stable subject and **no credential** — the subject an administrator then invites them to a membership register under. Idempotent on the code: `201` created, `200` already known (names filled only where the row has none); a code naming no country or an unknown identity type is `422 err:identity:invalid` (never echoed) | valid token carrying `identity:admin` (DPoP) |
 | `POST /identity/persons/lines` | Read, for up to 500 people at once (`{"subjects": ["sub:<id>", …]}`), whether each can sign in and what is known about how: the email a directory sign-in left (only when one is kept) and, for a person holding a national identity code, its country and displayed length — **never the code**. A person the platform does not know is left out. More than 500, an empty or non-list body or a malformed subject is `422 err:identity:invalid` (the values sent are never repeated). Answered `Cache-Control: no-store` | a **service acting as itself** (its own token: subject `svc:…`, naming no organisation and no actor) carrying `identity:lines` — a person's token, a token exchanged to act for someone and a service account's token for an organisation never read it, even holding the scope (DPoP) |
@@ -277,6 +277,15 @@ the client.
   so a session an app discards (go-authbyte does after a failed ID token check) ends the others too. An app answered
   from the shared session while it is being ended is not answered: it gets the page. Nothing is sent to the apps
   themselves yet (no back-channel sign-out).
+- **A sign-out that could not end every session is not finished.** An app session stays listed under the shared one
+  until it has ended. While one is left, `GET /logout` answers `503`, with a page saying the sign-out did not finish
+  and a button to try again, and keeps the cookie; trying again ends what is left. `POST /revoke` answers `200` also
+  where ending more than the app's own session failed: another app's session that could not be ended stays listed, and
+  the browser's next sign-out or sign-in ends it; where the shared session itself could not be ended, it goes on until
+  the browser's next sign-out. Where the reply to the ending of the app's own session was lost, the answer is `503` and
+  trying again finds nothing more to end, so the shared session goes on until the browser's sign-out, or its end.
+  A sign-in in that browser ends what is left, and what another person was signed in to, before the new cookie is set;
+  where the store cannot do that, the sign-in answers `503`, the cookie stays and signing in again finishes it.
 - **A signing client cannot be single sign-on** (the registry refuses both on one row): a signing session's identities
   are read from the provider at a sign-in.
 - **Security events:** kind `shared_session_created`, `shared_session_reused` (with the client),
@@ -442,7 +451,9 @@ a sign-out, its end or another person's sign-in the press is refused. Where the 
 `redirect_uri` is not the person's own computer (`localhost` or a loopback address), the page also names the host the
 answer goes to, whole, with a name outside ASCII in its punycode. The app's code exchange and refreshes take no DPoP proof and answer RFC 6749 §5.2 errors
 (`invalid_grant`, `invalid_target`, `invalid_request`). **Its refresh token is good once:** each refresh
-answers a new one, and one used again ends that connection. **Every refresh asks the register again:**
+answers a new one, and one used again ends that connection. A refresh answered `503` can be tried again with the
+same token; the one exception is a session store that marked the token used and whose reply was lost, where trying
+again ends the connection and the person connects the app anew. **Every refresh asks the register again:**
 the assistant removed or given to another person, or the person gone from the workspace, ends the
 connection; a box the assistant lost is gone from the next token. A connection is a session of its own,
 recorded under no shared one, ending no later than the shared session it was made under; signing out of an app
@@ -486,7 +497,7 @@ The shared cache (Valkey or Redis, `CACHE_*`) holds only short-lived auth-flow a
 | `refresh:{hash}` | the session id and the client a refresh token was issued to | the session's remaining lifetime | keyed by the SHA-256 of the token; the token itself is never stored. Deleted at `/revoke` |
 | `dpop-proofs:{jti}` | seen DPoP proof ids | proof max-age + leeway | `SET … NX`: one-time-use across every instance |
 | `shared:{id}` | a browser's shared session: the person (subject, names, identity code, directory), each way they signed in with (method, level, `auth_time`, `amr`, its end), the hash of the cookie's secret | until `SESSION_TTL` after its first sign-in; a later sign-in moves it only in its last hour (see Single sign-on) | created with `SET … NX`; a sign-in by the same person rewrites it with `SET … XX`; no tenant is kept on it |
-| `shared-apps:{id}` | the sessions signed in under a shared session, by client | the shared session's end | written when a code is redeemed, by one script that answers the client's earlier session, which is then ended; that session stays listed under its own name until it has ended. Deleted with the shared session |
+| `shared-apps:{id}` | the sessions signed in under a shared session, by client | the shared session's end | written when a code is redeemed, by one script that answers the client's earlier session, which is then ended; that session stays listed under its own name until it has ended. A sign-out takes each entry out once its session has ended |
 
 A cache span in a trace is named by its operation and instance (`GET sessions`) and never by its key, because every key here is a session id, a token hash, a code, a login state or a proof id. Sessions and flows held under the earlier key layout (`flow:`, `code:`, `sess:`) are not read: taking this version signs everyone out once.
 
@@ -508,7 +519,7 @@ openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out token-signin
 
 ## Configuration
 
-Non-secret values come from environment variables; secrets are loaded from the secret store (Vault agent) via the `<NAME>_FILE` convention, and an explicit plain env var still overrides the file. Standard fleet env (`SERVICE_NAME`, `ENVIRONMENT`, `SERVER_URLS`, `LOG_*`, `METRICS_ENABLED`, `OTEL_*`, `BROKER_*`) is inherited from the shared platform base.
+Non-secret values come from environment variables; secrets are loaded from the secret store (Vault agent) via the `<NAME>_FILE` convention, and an explicit plain env var still overrides the file. The start waits up to 30 seconds for a named file that is missing or empty; `SECRET_FILE_WAIT` changes that and `0` turns it off. Standard fleet env (`SERVICE_NAME`, `ENVIRONMENT`, `SERVER_URLS`, `LOG_*`, `METRICS_ENABLED`, `OTEL_*`, `BROKER_*`) is inherited from the shared platform base.
 
 **Issuer**
 
@@ -532,6 +543,8 @@ of each) only when the connection comes from a listed proxy; otherwise it sees i
 every token request and every bound call. The client address, which the sign-in limit counts by and security events
 record, is likewise the connection's own unless a listed proxy forwards it. A listed proxy must set or remove all of
 these headers itself, never pass on a client's.
+
+**Have the proxy send `Strict-Transport-Security`.** The service sends none: that header belongs to whatever ends TLS. Set it (for example `max-age=31536000`) on every answer of the sign-in address, so that a browser which has been there once does not ask over plain http again. Add `includeSubDomains` or `preload` only when every name under the domain is served over https.
 
 **Upstream identity provider (the generic OIDC connector)**
 
