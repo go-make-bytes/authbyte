@@ -3,6 +3,28 @@
 Notable changes to this service, newest first, per release. This file is written for whoever
 runs the service or integrates against it.
 
+## v0.16.3
+
+**Deploy web-eid v0.5.0 first, or with this.** A refused card is told by the code its engine gives it
+(`err:webeid:<reason>`); with an older engine a refused card is answered as one that could not be checked. Nothing to set.
+
+### Fixed
+
+- **A card that could not be checked is no longer answered as a wrong card.** The sign-in page asks to check the card
+  only when the engine answers `400`, `401` or `422` with a code of its own verdicts (`err:webeid:...`). Anything else
+  (no answer within 15 seconds, a `5xx` such as a failed revocation check or an engine that trusts no certificate yet,
+  the service token refused by the token endpoint or by the engine, `403`, `404`, `408`, `429`) is answered `503`: the
+  card could not be checked just now. Nobody is signed in either way. The log line `the card could not be checked` names
+  the status and the engine's code; the security event is a failed login with the reason `web eid token not checked`.
+
+### Changed
+
+- **A call to the engine no longer waits without end**: it is given up after 15 seconds at most.
+- **go-authbyte v0.58.0** (was v0.55.0), **go-gdpr-audit v1.6.0** and **go-sec-events v1.6.0** (both were v1.5.0),
+  **pgx v5.14.1** (was v5.13.0). An access record given while the service stops, or kept in
+  `ACCESS_AUDIT_OUTBOX_DIR` through a power cut, is no longer lost; a fetch of a provider's signing keys that one
+  request gave up no longer holds the others back.
+
 ## v0.16.2
 
 **Before you deploy:** nothing must be set in the service. Have the proxy in front send `Strict-Transport-Security` on

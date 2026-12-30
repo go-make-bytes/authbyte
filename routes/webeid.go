@@ -15,6 +15,7 @@ import (
 	"github.com/go-make-bytes/authbyte/webeid"
 
 	"azugo.io/azugo"
+	"go.uber.org/zap"
 )
 
 var (
@@ -22,6 +23,9 @@ var (
 	// it, it names a person this platform cannot key, or the person or method is
 	// not the one the flow allows. Audited where it is found.
 	errCardRefused = errors.New("card answer refused")
+	// errCardUnchecked is a card answer the engine could not check: it signs no
+	// one in and says nothing about the card. Audited where it is found.
+	errCardUnchecked = errors.New("card answer not checked")
 	// errCardAnswered is a failure whose answer is already written.
 	errCardAnswered = errors.New("card answer already written")
 )
@@ -37,6 +41,12 @@ func (r *router) completeCard(ctx *azugo.Context, flow *session.Flow, authToken 
 	}
 
 	subj, err := r.WebEID().Validate(ctx, authToken, flow.WebEIDNonce)
+	if errors.Is(err, webeid.ErrUnavailable) {
+		ctx.Log().Warn("the card could not be checked", zap.Error(err))
+		r.Audit().LoginFailure(ctx, "web eid token not checked")
+
+		return "", errCardUnchecked
+	}
 	if err != nil {
 		return refused("web eid token validation failed")
 	}

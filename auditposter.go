@@ -7,16 +7,12 @@ import (
 	"net/http"
 	"strings"
 
-	"azugo.io/azugo"
-
 	"github.com/gmb-lib/go-authbyte/authclient"
 	"github.com/gmb-lib/go-platform-kit/broker"
 )
 
-// accessAuditPoster implements gdpr.Poster: it delivers one access record to the
-// access-audit service authenticated as this service with a DPoP-bound service
-// token (go-authbyte). On the request path it reuses the request-scoped
-// PostJSON; the background outbox drainer (plain context) uses DoService.
+// accessAuditPoster delivers one personal-data-access record to the access-audit
+// service, authenticated as this service with a DPoP-bound service token.
 type accessAuditPoster struct {
 	auth     *authclient.Client
 	url      string
@@ -34,15 +30,14 @@ func newAccessAuditPoster(ac *authclient.Client, baseURL, audience, scope string
 	}
 }
 
-// Post delivers rec. A non-nil error means the record was NOT persisted (the
-// gdpr client then buffers a routine record or fails a privileged one).
+// Post delivers rec. A non-nil error means the record was NOT persisted (the audit
+// client then buffers a routine record for retry, or fails a privileged one).
+//
+// It is always given a plain context, from a request or from the background
+// drainer alike. That context holds the audit client's time limit and, for a
+// record posted in a request, the request's correlation id; DoService keeps to
+// the one and sends the other.
 func (p *accessAuditPoster) Post(ctx context.Context, rec *broker.Envelope) error {
-	// Request path: reuse the DPoP-bound, service-token PostJSON.
-	if ac, ok := ctx.(*azugo.Context); ok {
-		return p.auth.PostJSON(ac, p.audience, p.scope, p.url, rec, nil)
-	}
-
-	// Background drain: acquire a service token with the plain context and POST.
 	body, err := json.Marshal(rec)
 	if err != nil {
 		return err

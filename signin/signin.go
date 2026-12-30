@@ -61,7 +61,9 @@ type Words struct {
 	// The card read on the page: its hint, the wait, the failure, the missing
 	// software (a title, a lead and the link's words), and the line for a
 	// browser that runs no script.
-	HintCard, Waiting, CardFailed            string
+	HintCard, Waiting, CardFailed string
+	// The card's answer could not be checked: no fault of the card.
+	CardUnchecked                            string
 	MissingTitle, MissingLead, MissingAction string
 	// CardLate: the extension answered, its native application did not in time.
 	CardLate string
@@ -111,6 +113,7 @@ var words = map[string]Words{
 		HintCard:          "{name} is your ID card, read by the card software on this computer; it asks for your PIN.",
 		Waiting:           "Waiting for the card…",
 		CardFailed:        "That did not complete. Check the card is in the reader and try again.",
+		CardUnchecked:     "The card could not be checked just now. This does not mean something is wrong with it. Try again in a moment.",
 		MissingTitle:      "The card software is not running",
 		MissingLead:       "Signing in with a card needs the ID-software and its browser extension on this computer. Install it, then try again — nothing here has to be redone.",
 		MissingAction:     "Get the ID software",
@@ -148,6 +151,7 @@ var words = map[string]Words{
 		HintCard:          "{name} ir jūsu ID karte, ko nolasa šī datora ID programmatūra; tā prasīs PIN.",
 		Waiting:           "Gaida karti…",
 		CardFailed:        "Neizdevās pabeigt. Pārbaudiet, vai karte ir lasītājā, un mēģiniet vēlreiz.",
+		CardUnchecked:     "Karti šobrīd neizdevās pārbaudīt. Tas nenozīmē, ka ar to kaut kas nav kārtībā. Pēc brīža mēģiniet vēlreiz.",
 		MissingTitle:      "ID programmatūra nedarbojas",
 		MissingLead:       "Pieslēgšanai ar karti nepieciešama ID programmatūra un tās pārlūka paplašinājums šajā datorā. Uzinstalējiet to un mēģiniet vēlreiz — neko no jauna sākt nevajag.",
 		MissingAction:     "Iegūt ID programmatūru",
