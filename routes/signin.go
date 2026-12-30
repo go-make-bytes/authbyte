@@ -25,6 +25,8 @@ const (
 	noticeExpired    = "expired"
 	noticeNoScript   = "noscript"
 	noticeCardFailed = "cardfailed"
+	// noticeCardUnchecked: the card's answer could not be checked just now.
+	noticeCardUnchecked = "cardunchecked"
 )
 
 // offered are the methods the page may offer a client: those its registration
@@ -167,6 +169,8 @@ func (r *router) showPageWith(ctx *azugo.Context, status int, req *authorizeRequ
 			p.Notice = &signin.Notice{Text: w.NoScript}
 		case noticeCardFailed:
 			p.Notice = &signin.Notice{Text: w.CardFailed}
+		case noticeCardUnchecked:
+			p.Notice = &signin.Notice{Text: w.CardUnchecked}
 		}
 	}
 
@@ -444,6 +448,10 @@ func (r *router) cardAnswer(ctx *azugo.Context) {
 		return
 	case errors.Is(err, errCardRefused):
 		r.showPageWith(ctx, fasthttp.StatusUnauthorized, req, binding, noticeCardFailed)
+
+		return
+	case errors.Is(err, errCardUnchecked):
+		r.showPageWith(ctx, fasthttp.StatusServiceUnavailable, req, binding, noticeCardUnchecked)
 
 		return
 	case err != nil:

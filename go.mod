@@ -6,14 +6,14 @@ require (
 	azugo.io/azugo v0.53.2
 	azugo.io/core v0.52.3
 	azugo.io/opentelemetry v0.53.1
-	github.com/gmb-lib/go-authbyte v0.55.0
-	github.com/gmb-lib/go-gdpr-audit v1.5.0
+	github.com/gmb-lib/go-authbyte v0.58.0
+	github.com/gmb-lib/go-gdpr-audit v1.6.0
 	github.com/gmb-lib/go-platform-kit v1.20.0
-	github.com/gmb-lib/go-sec-events v1.5.0
+	github.com/gmb-lib/go-sec-events v1.6.0
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-quicktest/qt v1.102.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
-	github.com/jackc/pgx/v5 v5.13.0
+	github.com/jackc/pgx/v5 v5.14.1
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/viper v1.21.0
 	github.com/valkey-io/valkey-go v1.0.81
